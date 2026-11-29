@@ -1,12 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
-  getCandidates, getJobById, normalizeStatus,
+  getCandidates, getJobById, normalizeStatus, resolveDemoJobId,
   getAllowedTransitions, getRecruitingStage, changeCandidateStatus, getCandidateById,
   findCandidateByEmail, createCandidate, submitCandidateToJob, isEmployee,
 } from '@/utils/storage';
 import {
-  fetchJobs, fetchApplications, fetchPersons, syncCandidateToSupabase, reconcilePipeline, isRlsDenied,
+  fetchJobs, fetchApplications, fetchPersons, syncCandidateToSupabase, reconcilePipeline, reconcileJobs, isRlsDenied,
 } from '@/lib/pipeline';
 import { useAuth } from '@/context/AuthContext.jsx';
 import { useCapabilities } from '@/lib/capabilities';
@@ -98,9 +98,15 @@ export default function JobCandidates() {
         await loadSupabase();
       } catch (err2) {
         if (isRlsDenied(err2)) { setDenied(true); return; }
-        setJob(getJobById(jobId) || null);
+        // Twin Supabase jobs first (best-effort): demo rows key jobs by
+        // legacy id ('job-001', or a UUID for jobs created in another
+        // session) while this page's jobId is the numeric id from the URL
+        // — without the twinning, the filter below matches nothing.
+        try { await reconcileJobs(); } catch { /* best effort — filter still runs */ }
+        const targetJobId = resolveDemoJobId(jobId);
+        setJob(getJobById(targetJobId) || null);
         setData(getCandidates()
-          .filter(c => String(c.submittedJobId) === String(jobId) || String(c.currentJobId) === String(jobId))
+          .filter(c => resolveDemoJobId(c.submittedJobId) === targetJobId || resolveDemoJobId(c.currentJobId) === targetJobId)
           .map((c) => ({
             id: c.id,
             demoCandidateId: c.id,

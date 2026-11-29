@@ -1,12 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  getCandidates, getJobById, normalizeStatus,
+  getCandidates, getJobById, normalizeStatus, resolveDemoJobId,
   getAllowedTransitions, getRecruitingStage, changeCandidateStatus,
   setAssignmentPrefill, getCandidateById, isEmployee,
 } from '@/utils/storage';
 import {
-  fetchApplications, reconcilePipeline, syncCandidateToSupabase, isRlsDenied,
+  fetchApplications, reconcilePipeline, reconcileJobs, syncCandidateToSupabase, isRlsDenied,
 } from '@/lib/pipeline';
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied, Loader } from '@/components/ui';
@@ -53,7 +53,13 @@ function attachDemoTwins(apps) {
 }
 
 function mapDemoRow(c) {
-  const job = c.submittedJobId ? getJobById(c.submittedJobId) : null;
+  // The demo store keys jobs by legacy id, but a twin created from a
+  // Supabase application can carry the UUID legacy id of a job the demo
+  // store only knows after reconcileJobs runs (e.g. the Harborline
+  // Warehouse order). Normalize first so the title resolves instead of
+  // rendering '-'.
+  const jobId = resolveDemoJobId(c.submittedJobId);
+  const job = jobId ? getJobById(jobId) : null;
   return {
     id: c.id,
     demoCandidateId: c.id,
@@ -123,8 +129,15 @@ export default function CandidatesList() {
     const rows = toRows(apps);
     setData(rows);
     setDecisions(deriveDecisions(rows));
-    reconcilePipeline()
-      .then((fresh) => {
+    // Twin Supabase jobs into the demo store too: fallback rows (and the
+    // per-order fallback filter) resolve job titles through the demo job
+    // list, and a job created in another session has no demo row until
+    // this runs. Best-effort — a jobs failure must not break the pipeline.
+    Promise.all([
+      reconcilePipeline(),
+      reconcileJobs().catch(() => null),
+    ])
+      .then(([fresh]) => {
         const next = toRows(fresh);
         setData(next);
         setDecisions(deriveDecisions(next));

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useCapabilities } from "@/lib/capabilities";
 import { isInternalRole } from "@/utils/roleUtils";
+import { isDemoMode } from "@/config/dev";
 import QuickAdd from "@/components/QuickAdd.jsx";
 import QuickAddCandidate from "@/components/QuickAddCandidate.jsx";
 
@@ -185,7 +186,7 @@ export default function Sidebar() {
         {can('roles.assign') && (
           <li><Link to="/admin/roles" className={linkCls(pathname === '/admin/roles')}>Role Manager</Link></li>
         )}
-        {can('permissions.manage') && (
+        {can('permissions.manage') && !isDemoMode && (
           <li><Link to="/admin/permissions" className={linkCls(pathname === '/admin/permissions')}>Permissions</Link></li>
         )}
         {can('settings.manage') && (
