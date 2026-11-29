@@ -4,10 +4,10 @@ import Empty from '@/components/ui/Empty.jsx';
 import AccessDenied from '@/components/ui/AccessDenied.jsx';
 import { useWithToast } from '@/utils/withToast.js';
 import {
-  getCandidates, normalizeStatus, getAllowedTransitions,
+  getCandidates, getJobById, normalizeStatus, resolveDemoJobId, getAllowedTransitions,
   getRecruitingStage, changeCandidateStatus, getCandidateById, isEmployee,
 } from '@/utils/storage';
-import { fetchApplications, syncCandidateToSupabase, isRlsDenied } from '@/lib/pipeline';
+import { fetchApplications, reconcileJobs, syncCandidateToSupabase, isRlsDenied } from '@/lib/pipeline';
 import { useToasts } from '@/components/ui/ToastProvider.jsx';
 
 const PIPELINE_STATUSES = ['Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Rejected'];
@@ -39,12 +39,17 @@ function attachDemoTwins(apps) {
 }
 
 function mapDemoRow(c) {
+  // Fallback rows carry no shared job title: resolve it from the demo job
+  // list (normalized — a twin can carry a UUID legacy id or a numeric id).
+  // When the job isn't twinned yet the title stays blank, as before.
+  const jobId = resolveDemoJobId(c.submittedJobId);
+  const job = jobId ? getJobById(jobId) : null;
   return {
     id: c.id,
     demoCandidateId: c.id,
     name: c.name,
     email: c.email || '',
-    jobTitle: null,
+    jobTitle: job?.title || null,
     status: normalizeStatus(c.status),
     history: c.statusHistory || [],
   };
@@ -65,6 +70,9 @@ export default function RecruiterBoard() {
       const apps = await fetchApplications();
       setRows(attachDemoTwins(apps));
       setUsingFallback(false);
+      // Twin Supabase jobs into the demo store (best-effort): fallback
+      // rows resolve their job title through the demo job list.
+      reconcileJobs().catch(() => {});
     } catch (err) {
       if (isRlsDenied(err)) { setDenied(true); setRows([]); }
       else { setRows(getCandidates().map(mapDemoRow)); setUsingFallback(true); }

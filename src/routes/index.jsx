@@ -9,6 +9,8 @@ import ResetPassword from '@/pages/ResetPassword.jsx';
 import Logout from '@/pages/Logout.jsx';
 import ProtectedRoute from '@/components/protected/ProtectedRoute.jsx';
 import Loader from '@/components/ui/Loader.jsx';
+import AccessDenied from '@/components/ui/AccessDenied.jsx';
+import { isDemoMode } from '@/config/dev';
 import { flagEnabled } from '@/config/flags.js';
 import { INTERNAL_ROLES } from '@/utils/roleUtils';
 
@@ -307,9 +309,13 @@ export default function AppRoutes() {
           <Route
             path="admin/permissions"
             element={
-              <ProtectedRoute allowedCapabilities={["permissions.manage"]}>
-                <Permissions />
-              </ProtectedRoute>
+              isDemoMode ? (
+                <AccessDenied hint="Permissions isn't available in demo mode — the demo database has no role_capabilities table. On production this page edits the live grants." />
+              ) : (
+                <ProtectedRoute allowedCapabilities={["permissions.manage"]}>
+                  <Permissions />
+                </ProtectedRoute>
+              )
             }
           />
           <Route

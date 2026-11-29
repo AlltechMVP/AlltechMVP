@@ -261,7 +261,7 @@ export function getJobsForClient(clientId) {
 // invisible to every strict comparison against 'job-002' (Admin Reports
 // per-job counts, the CSV export's job titles). Falls back to the raw
 // value when the job isn't in the demo store yet.
-function resolveDemoJobId(jobId) {
+export function resolveDemoJobId(jobId) {
   if (jobId == null) return jobId;
   const found = getJobs().find((j) => String(j.id) === String(jobId) || String(j.supabaseJobId) === String(jobId));
   return found ? found.id : jobId;
