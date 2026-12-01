@@ -140,7 +140,13 @@ export default function Sidebar() {
         {can('timesheets.approve_internal') && (
           <li><Link to="/timekeeping" className={linkCls(pathname.startsWith('/timekeeping'))}>Timekeeping</Link></li>
         )}
-        {can('timesheets.submit') && role !== 'candidate' && (
+        {/* Batch 5 (F13): /timekeeping/entry is role-gated to candidate +
+            recruiter only — the old `role !== 'candidate'` gate showed the
+            link to every other role holding timesheets.submit, and
+            admin/backoffice clicking it got the denial banner. The
+            candidate already has the same route as "Enter Time" under My
+            Dashboard above, so the Operations link is recruiter-only. */}
+        {role === 'recruiter' && (
           <li><Link to="/timekeeping/entry" className={linkCls(pathname === '/timekeeping/entry')}>Timecard Entry</Link></li>
         )}
         {can('payroll.view', 'payroll.prepare') && (

@@ -60,6 +60,10 @@ export default function JobCandidates() {
   const [talent, setTalent] = useState([]);
   const [talentQuery, setTalentQuery] = useState('');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  // Batch 5 (F12): rejection reason is collected inline, not via the
+  // native dialog.
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectNote, setRejectNote] = useState('');
 
   const userEmail = session?.user?.email || '';
 
@@ -167,12 +171,7 @@ export default function JobCandidates() {
     addToast({ message: `${person.name} submitted to ${job?.title || 'this order'} as Applied.`, kind: 'success' });
   };
 
-  const handleAction = async (applicationId, newStatus) => {
-    let note;
-    if (newStatus === 'Rejected') {
-      note = prompt('Rejection reason:');
-      if (note === null) return;
-    }
+  const handleAction = async (applicationId, newStatus, note) => {
     const row = data.find((r) => String(r.id) === String(applicationId));
     const demoId = row?.demoCandidateId;
     if (!demoId) {
@@ -181,6 +180,14 @@ export default function JobCandidates() {
     }
     const result = changeCandidateStatus(demoId, newStatus, { note });
     if (result) {
+      // Batch 5 (F12): show the new status in this row right away — the
+      // shared-store reload below round-trips through Supabase and can
+      // return the pre-change row on its first pass, so the text would
+      // otherwise lag one render behind the toast. (Same fix the
+      // Candidate Pipeline list already has.)
+      setData((prev) => prev.map((r) => (String(r.id) === String(applicationId)
+        ? { ...r, status: normalizeStatus(result) }
+        : r)));
       const updated = getCandidateById(demoId);
       if (updated) await syncCandidateToSupabase(updated);
       await load();
@@ -188,6 +195,13 @@ export default function JobCandidates() {
     } else {
       addToast({ type: 'error', message: 'Status transition not allowed.' });
     }
+  };
+
+  const confirmReject = (applicationId) => {
+    const note = rejectNote;
+    setRejectTarget(null);
+    setRejectNote('');
+    handleAction(applicationId, 'Rejected', note);
   };
 
   const rows = useMemo(() => {
@@ -240,19 +254,45 @@ export default function JobCandidates() {
       const btnCls = { Reviewed: 'bg-blue-600', Submitted: 'bg-indigo-600', Interview: 'bg-purple-600', Hired: 'bg-emerald-600', Rejected: 'bg-red-600' };
       const btnLabel = { Reviewed: 'Review', Submitted: 'Submit', Interview: 'Interview', Hired: 'Hire', Rejected: 'Reject' };
       return (
-        <div className="flex gap-1 flex-wrap">
-          {quickActions.map(s => {
-            const isReopen = s === 'Reviewed' && row.status === 'Rejected';
-            return (
-              <button
-                key={s}
-                onClick={() => handleAction(row.id, s)}
-                className={`text-white px-2 py-1 rounded text-xs font-medium ${isReopen ? 'bg-yellow-500' : (btnCls[s] || 'bg-gray-600')}`}
-              >
-                {isReopen ? 'Reopen' : btnLabel[s]}
-              </button>
-            );
-          })}
+        <div className="flex flex-col gap-1">
+          <div className="flex gap-1 flex-wrap">
+            {quickActions.map(s => {
+              const isReopen = s === 'Reviewed' && row.status === 'Rejected';
+              return (
+                <button
+                  key={s}
+                  onClick={() => (s === 'Rejected' ? setRejectTarget(row.id) : handleAction(row.id, s))}
+                  className={`text-white px-2 py-1 rounded text-xs font-medium ${isReopen ? 'bg-yellow-500' : (btnCls[s] || 'bg-gray-600')}`}
+                >
+                  {isReopen ? 'Reopen' : btnLabel[s]}
+                </button>
+              );
+            })}
+          </div>
+          {rejectTarget === row.id && (
+            <div className="bg-red-50 border border-red-200 rounded p-2 space-y-1">
+              <input
+                value={rejectNote}
+                onChange={e => setRejectNote(e.target.value)}
+                className="w-full border rounded px-2 py-1 text-xs"
+                placeholder="Rejection reason"
+              />
+              <div className="flex gap-1">
+                <button
+                  onClick={() => confirmReject(row.id)}
+                  className="bg-red-600 text-white px-2 py-1 rounded text-xs font-medium"
+                >
+                  Confirm
+                </button>
+                <button
+                  onClick={() => { setRejectTarget(null); setRejectNote(''); }}
+                  className="border px-2 py-1 rounded text-xs"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       );
     }},

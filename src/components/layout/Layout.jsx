@@ -14,12 +14,24 @@ export default function Layout() {
   // dismissible.
   const deniedFrom = location.state?.deniedFrom;
   const [deniedNotice, setDeniedNotice] = useState(null);
+  // Batch 5: which page the denial landed on. Layout never unmounts
+  // across SPA navigations, so the notice used to stay up on every page
+  // until a reload — it now clears the moment the user navigates
+  // anywhere else.
+  const [deniedPath, setDeniedPath] = useState(null);
   useEffect(() => {
     if (!deniedFrom) return;
     setDeniedNotice(deniedFrom);
+    setDeniedPath(location.pathname);
     navigate(location.pathname, { replace: true, state: { ...location.state, deniedFrom: null } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deniedFrom]);
+  useEffect(() => {
+    if (deniedNotice && deniedPath && location.pathname !== deniedPath) {
+      setDeniedNotice(null);
+      setDeniedPath(null);
+    }
+  }, [location.pathname, deniedNotice, deniedPath]);
 
   return (
     <div className="min-h-screen flex flex-col">
