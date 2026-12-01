@@ -78,6 +78,12 @@ export default function ArAging() {
   // Slice 7: an RLS denial is not an outage — show the denied state and
   // never fall back to the unscoped demo store.
   const [denied, setDenied] = useState(false);
+  // 2026-11-29: the page painted its empty state ($0, "No open
+  // receivables") on first render while the first fetch was still in
+  // flight — a fresh profile saw $0 for seconds before the data landed.
+  // Hold a loading state until the first settled result applies, so the
+  // empty state only ever renders when there really are no receivables.
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
@@ -85,6 +91,7 @@ export default function ArAging() {
       if (!mounted) return;
       setInvoices(allInv);
       setData(computeAgingBuckets(allInv));
+      setLoading(false);
     };
     (async () => {
       try {
@@ -121,7 +128,7 @@ export default function ArAging() {
         apply(finalRows);
         setUsingFallback(fb);
       } catch (err) {
-        if (isRlsDenied(err)) { if (mounted) setDenied(true); return; }
+        if (isRlsDenied(err)) { if (mounted) { setDenied(true); setLoading(false); } return; }
         if (mounted) { apply(getInvoices()); setUsingFallback(true); }
       }
     })();
@@ -154,6 +161,16 @@ export default function ArAging() {
 
   if (denied) {
     return <AccessDenied />;
+  }
+
+  if (loading) {
+    return (
+      <div className="p-6">
+        <h1 className="text-2xl font-bold mb-2">AR Aging / Collections</h1>
+        <p className="text-gray-500 text-sm mb-6">Accounts receivable aging by client. Click a client to see their open invoices.</p>
+        <p className="text-gray-500 text-sm">Loading AR aging…</p>
+      </div>
+    );
   }
 
   return (
