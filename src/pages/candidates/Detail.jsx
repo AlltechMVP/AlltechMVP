@@ -69,11 +69,17 @@ export default function CandidateDetail() {
   // The detail loads async — show a loader first instead of flashing
   // "Candidate not found." before the first rows arrive.
   const [loading, setLoading] = useState(true);
+  // Batch 5 (F12): rejection reason is collected inline, not via the
+  // native dialog.
+  const [rejecting, setRejecting] = useState(false);
+  const [rejectNote, setRejectNote] = useState('');
 
   const load = async () => {
+    let loaded = null;
     try {
       const app = await fetchApplication(id);
-      setCandidate(attachDemoTwin(app));
+      loaded = attachDemoTwin(app);
+      setCandidate(loaded);
       setUsingFallback(false);
       // Slice 3: staff see the person's onboarding completion here.
       // Rows exist only once the person has entered onboarding.
@@ -86,14 +92,16 @@ export default function CandidateDetail() {
         setOnboardingProgress(null);
       }
     } catch (err) {
-      if (isRlsDenied(err)) { setCandidate(null); setDenied(true); setUsingFallback(false); return; }
+      if (isRlsDenied(err)) { setCandidate(null); setDenied(true); setUsingFallback(false); return null; }
       const demo = getCandidateById(id);
-      setCandidate(demo ? mapDemoCandidate(demo) : null);
+      loaded = demo ? mapDemoCandidate(demo) : null;
+      setCandidate(loaded);
       setUsingFallback(true);
       setOnboardingProgress(null);
     } finally {
       setLoading(false);
     }
+    return loaded;
   };
 
   useEffect(() => {
@@ -132,12 +140,7 @@ export default function CandidateDetail() {
   const recruitingStage = getRecruitingStage(candidate);
   const history = (candidate.history || []).slice().reverse();
 
-  const handleAction = async (newStatus) => {
-    let note;
-    if (newStatus === 'Rejected') {
-      note = prompt('Rejection reason:');
-      if (note === null) return;
-    }
+  const handleAction = async (newStatus, note) => {
     const demoId = candidate.demoCandidateId;
     if (!demoId) {
       addToast({ type: 'error', message: 'Could not find the local record for this application.' });
@@ -147,11 +150,29 @@ export default function CandidateDetail() {
     if (result) {
       const updated = getCandidateById(demoId);
       if (updated) await syncCandidateToSupabase(updated);
-      await load();
+      const loaded = await load();
+      // Batch 5 (F12): the shared re-fetch round-trips through Supabase
+      // and can return the pre-change row (last-write-wins in
+      // syncCandidateToSupabase), so the screen would show the old status
+      // under a "Status updated" toast. The local row already carries the
+      // new status — if the re-fetch came back stale, show the local row
+      // instead of the stale one.
+      const fresh = getCandidateById(demoId);
+      if (loaded && fresh && normalizeStatus(loaded.status) !== newStatus
+        && normalizeStatus(fresh.status) === newStatus) {
+        setCandidate(mapDemoCandidate(fresh));
+      }
       addToast({ type: 'success', message: `Status updated to "${result}".` });
     } else {
       addToast({ type: 'error', message: 'Status transition not allowed.' });
     }
+  };
+
+  const confirmReject = () => {
+    const note = rejectNote;
+    setRejecting(false);
+    setRejectNote('');
+    handleAction('Rejected', note);
   };
 
   return (
@@ -218,7 +239,7 @@ export default function CandidateDetail() {
                 return (
                   <button
                     key={s}
-                    onClick={() => handleAction(s)}
+                    onClick={() => (s === 'Rejected' ? setRejecting(true) : handleAction(s))}
                     className={`text-white px-4 py-2 rounded-lg text-sm font-medium ${a.cls}`}
                     title={a.desc}
                   >
@@ -227,6 +248,32 @@ export default function CandidateDetail() {
                 );
               })}
             </div>
+            {rejecting && (
+              <div className="bg-red-50 border border-red-200 rounded-lg p-3 mt-3 space-y-2">
+                <label className="block text-sm font-medium text-gray-700">Rejection reason</label>
+                <textarea
+                  value={rejectNote}
+                  onChange={e => setRejectNote(e.target.value)}
+                  className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  rows={2}
+                  placeholder="Why is this candidate being rejected?"
+                />
+                <div className="flex gap-2">
+                  <button
+                    onClick={confirmReject}
+                    className="bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-700"
+                  >
+                    Confirm rejection
+                  </button>
+                  <button
+                    onClick={() => { setRejecting(false); setRejectNote(''); }}
+                    className="border px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

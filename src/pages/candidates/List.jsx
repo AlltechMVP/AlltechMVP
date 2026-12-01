@@ -98,6 +98,12 @@ export default function CandidatesList() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  // Batch 5 (F12): rejection reason is collected inline, not via the
+  // native dialog. (The optimistic status update below already
+  // exists on this page — the reload-then-toast revert was fixed here in
+  // the flash-fixes batch.)
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectNote, setRejectNote] = useState('');
   const [data, setData] = useState([]);
   const [decisions, setDecisions] = useState([]);
   // The list loads async — show a loader on mount instead of flashing
@@ -187,12 +193,7 @@ export default function CandidatesList() {
     navigate('/assignments/new');
   };
 
-  const handleAction = async (applicationId, newStatus) => {
-    let note;
-    if (newStatus === 'Rejected') {
-      note = prompt('Rejection reason:');
-      if (note === null) return;
-    }
+  const handleAction = async (applicationId, newStatus, note) => {
     const row = data.find((r) => String(r.id) === String(applicationId));
     const demoId = row?.demoCandidateId;
     if (!demoId) {
@@ -226,6 +227,13 @@ export default function CandidatesList() {
     } else {
       addToast({ type: 'error', message: 'Status transition not allowed.' });
     }
+  };
+
+  const confirmReject = (applicationId) => {
+    const note = rejectNote;
+    setRejectTarget(null);
+    setRejectNote('');
+    handleAction(applicationId, 'Rejected', note);
   };
 
   const rows = useMemo(() => {
@@ -286,23 +294,49 @@ export default function CandidatesList() {
         return <span className="text-xs text-gray-400 italic">No actions available</span>;
       }
       return (
-        <div className="flex gap-1 flex-wrap">
-          {row.allowed.map(s => {
-            const isReopen = s === 'Reviewed' && row.status === 'Rejected';
-            const a = isReopen
-              ? { label: 'Reopen', cls: 'bg-yellow-500 hover:bg-yellow-600' }
-              : ACTION_LABELS[s];
-            if (!a) return null;
-            return (
-              <button
-                key={s}
-                onClick={() => handleAction(row.id, s)}
-                className={`text-white px-2 py-1 rounded text-xs font-medium ${a.cls}`}
-              >
-                {a.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-col gap-1">
+          <div className="flex gap-1 flex-wrap">
+            {row.allowed.map(s => {
+              const isReopen = s === 'Reviewed' && row.status === 'Rejected';
+              const a = isReopen
+                ? { label: 'Reopen', cls: 'bg-yellow-500 hover:bg-yellow-600' }
+                : ACTION_LABELS[s];
+              if (!a) return null;
+              return (
+                <button
+                  key={s}
+                  onClick={() => (s === 'Rejected' ? setRejectTarget(row.id) : handleAction(row.id, s))}
+                  className={`text-white px-2 py-1 rounded text-xs font-medium ${a.cls}`}
+                >
+                  {a.label}
+                </button>
+              );
+            })}
+          </div>
+          {rejectTarget === row.id && (
+            <div className="bg-red-50 border border-red-200 rounded p-2 space-y-1">
+              <input
+                value={rejectNote}
+                onChange={e => setRejectNote(e.target.value)}
+                className="w-full border rounded px-2 py-1 text-xs"
+                placeholder="Rejection reason"
+              />
+              <div className="flex gap-1">
+                <button
+                  onClick={() => confirmReject(row.id)}
+                  className="bg-red-600 text-white px-2 py-1 rounded text-xs font-medium"
+                >
+                  Confirm
+                </button>
+                <button
+                  onClick={() => { setRejectTarget(null); setRejectNote(''); }}
+                  className="border px-2 py-1 rounded text-xs"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       );
     }},

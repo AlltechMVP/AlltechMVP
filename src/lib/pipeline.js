@@ -190,6 +190,27 @@ export async function fetchPersons() {
   return data || [];
 }
 
+// Batch 5: the sales team roster for the Sales Manager dashboard — the
+// real accounts holding a sales role. Roles are stored hyphenated in the
+// DB ('sales-rep', 'sales-manager'). Profiles have NO demo-store mirror,
+// and on production the profiles RLS may restrict who can list other
+// users, so a failure here returns [] instead of throwing: the roster
+// section shows its honest empty state and the rest of the page still
+// renders. Callers must not treat [] as proof the team is empty.
+export async function fetchSalesTeam() {
+  try {
+    const { data, error } = await withRetry(() => supabase
+      .from('profiles')
+      .select('id,email,role')
+      .in('role', ['sales-rep', 'sales-manager'])
+      .order('email'));
+    if (error) return [];
+    return (data || []).map((p) => ({ id: p.id, email: p.email || '', role: p.role || '' }));
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchApplications({ jobId } = {}) {
   const { data, error } = await withRetry(async () => {
     let query = supabase.from('applications').select(APP_SELECT).order('updated_at', { ascending: false });
