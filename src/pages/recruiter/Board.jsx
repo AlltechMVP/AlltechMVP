@@ -7,7 +7,7 @@ import {
   getCandidates, getJobById, normalizeStatus, resolveDemoJobId, getAllowedTransitions,
   getRecruitingStage, changeCandidateStatus, getCandidateById, isEmployee,
 } from '@/utils/storage';
-import { fetchApplications, reconcileJobs, syncCandidateToSupabase, isRlsDenied } from '@/lib/pipeline';
+import { fetchApplications, reconcileJobs, reconcilePipeline, syncCandidateToSupabase, isRlsDenied } from '@/lib/pipeline';
 import { useToasts } from '@/components/ui/ToastProvider.jsx';
 
 const PIPELINE_STATUSES = ['Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Rejected'];
@@ -33,7 +33,11 @@ function attachDemoTwins(apps) {
   return apps.map((a) => {
     const twin = demoRows.find((d) => String(d.supabaseApplicationId) === String(a.id))
       || demoRows.find((d) => (d.email || '').trim().toLowerCase() === (a.email || '').trim().toLowerCase()
-        && String(d.submittedJobId) === String(a.legacyJobId));
+        // Job ids arrive in two shapes (demo legacy 'job-002' vs Supabase
+        // numeric '2') — normalize both sides before comparing, the same
+        // lesson as the Batch 4 fallback fix, or a twin stored under one
+        // shape is invisible to a lookup under the other.
+        && resolveDemoJobId(d.submittedJobId) === resolveDemoJobId(a.legacyJobId));
     return { ...a, demoCandidateId: twin ? twin.id : null };
   });
 }
@@ -73,6 +77,15 @@ export default function RecruiterBoard() {
       // Twin Supabase jobs into the demo store (best-effort): fallback
       // rows resolve their job title through the demo job list.
       reconcileJobs().catch(() => {});
+      // Create demo twins for Supabase applications this browser has never
+      // seen: walkthrough-created people (Test Candidate, Jordan Ellis)
+      // have no seeded mirror, so without this the status dropdown finds
+      // no local record and the change dies with "Could not find the local
+      // record for this application." Mirrors the Candidate Pipeline
+      // (List.jsx), which already reconciles and refreshes the same way.
+      reconcilePipeline()
+        .then((fresh) => setRows(attachDemoTwins(fresh)))
+        .catch(() => {});
     } catch (err) {
       if (isRlsDenied(err)) { setDenied(true); setRows([]); }
       else { setRows(getCandidates().map(mapDemoRow)); setUsingFallback(true); }
