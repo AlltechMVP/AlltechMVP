@@ -25,12 +25,17 @@ import { getJobs, getClients, getActivities } from '@/utils/storage';
 import { AccessDenied, Loader } from '@/components/ui';
 
 // Pure derivation, exported for unit tests: real rows in, real numbers out.
-export function deriveSalesMetrics({ jobs, clients, activities }) {
+export function deriveSalesMetrics({ jobs, clients, activities, team }) {
+  const teamEmails = new Set((team || []).map((m) => (m.email || '').trim().toLowerCase()));
   return {
     openOrders: (jobs || []).filter((j) => j.status === 'Open').length,
     activeClients: (clients || []).filter((c) => c.status === 'Active').length,
     prospects: (clients || []).filter((c) => c.status === 'Prospect').length,
-    activitiesLogged: (activities || []).length,
+    // Scoped to the sales team so the card always agrees with the roster
+    // below: an activity logged by someone outside the team (e.g. an admin)
+    // is real CRM activity, but it is not sales-team activity, and counting
+    // it here made the card read 2 while the roster summed to 0.
+    activitiesLogged: (activities || []).filter((a) => teamEmails.has((a.createdBy || '').trim().toLowerCase())).length,
   };
 }
 
@@ -54,7 +59,7 @@ export default function SalesManagerDashboard() {
     (async () => {
       const applyLive = (jobs, clients, activities, salesTeam) => {
         if (!mounted) return;
-        setMetrics(deriveSalesMetrics({ jobs, clients, activities }));
+        setMetrics(deriveSalesMetrics({ jobs, clients, activities, team: salesTeam }));
         setTeam(deriveTeamRows(salesTeam, activities));
         setLoading(false);
       };
@@ -65,6 +70,10 @@ export default function SalesManagerDashboard() {
           jobs: getJobs(),
           clients: getClients(),
           activities: getActivities(),
+          // No demo mirror for profiles, so the team is unknown in fallback
+          // and the card is the sum of the (empty) roster — 0, consistent
+          // with the roster's empty state instead of the all-staff count.
+          team: [],
         }));
         // Profiles have no demo-store mirror, so the roster cannot fall
         // back locally — it shows its empty state instead of invented rows.
