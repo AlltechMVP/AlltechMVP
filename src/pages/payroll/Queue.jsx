@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   getTimesheets, setTimesheets, getAssignmentById, getCandidateById, getJobById,
-  createInvoicesFromPaidTimesheets, getUnbillablePaidTimesheets,
+  previewPaidTimesheets, createInvoicesFromPaidTimesheets, getUnbillablePaidTimesheets,
   now
 } from '@/utils/storage';
 import { fetchTimesheets, reconcileTimesheets, syncTimesheetToSupabase, syncInvoiceToSupabase, isRlsDenied } from '@/lib/pipeline';
@@ -25,6 +25,39 @@ function attachDemoTwins(timesheets) {
       || demoRows.find((d) => String(d.id) === String(t.legacyId));
     return { ...t, demoTimesheetId: twin ? twin.id : null };
   });
+}
+
+function InvoicePreview({ selected }) {
+  const { groups, selectedMissing, unavailable } = previewPaidTimesheets([...selected]);
+  const subtotal = group => group.items.reduce((sum, item) => sum + item.amount, 0);
+  const total = groups.reduce((sum, group) => sum + subtotal(group), 0);
+  const money = amount => '$' + amount.toFixed(2);
+  return (
+    <section aria-label="Invoice preview" className="mb-5 rounded-lg border border-blue-200 bg-white p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold text-gray-900">Invoice preview · {groups.length} draft{groups.length === 1 ? '' : 's'}</h2>
+        <strong className="text-lg tabular-nums text-blue-800">{money(total)}</strong>
+      </div>
+      <p className="mt-1 text-xs text-gray-600">Based on local records, grouped by client. No drafts saved yet. Totals use unrounded line amounts.</p>
+      {groups.map(group => (
+        <details key={group.clientId} className="mt-3 border-t pt-2">
+          <summary className="cursor-pointer font-medium">
+            {group.clientName || 'Client ' + group.clientId} · {group.items.length} timecard{group.items.length === 1 ? '' : 's'} · {money(subtotal(group))}
+          </summary>
+          <ul className="mt-2 divide-y text-gray-700">
+            {group.items.map(item => (
+              <li key={item.timesheetId} className="flex flex-wrap justify-between gap-2 py-2">
+                <span>{item.description} · Card {item.timesheetId}</span>
+                <span className="tabular-nums">{money(item.amount)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ))}
+      {selectedMissing.map(item => <p key={item.timesheetId} className="mt-2 text-amber-800">Excluded · {item.label} · {item.reason}</p>)}
+      {unavailable.length > 0 && <p className="mt-2 text-amber-800">Unavailable or already billed · {unavailable.join(', ')}. Refresh before creating drafts.</p>}
+    </section>
+  );
 }
 
 function toRow(t) {
@@ -371,6 +404,8 @@ export default function PayrollQueue() {
           Create invoices ({selected.size} selected)
         </button>
       </div>
+
+      {selected.size > 0 && hasCapability('invoices.manage') && <InvoicePreview selected={selected} />}
 
       {rows.length === 0 ? (
         <Empty

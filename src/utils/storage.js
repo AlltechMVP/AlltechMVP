@@ -109,13 +109,8 @@ export function getUnbillablePaidTimesheets() {
   return missing;
 }
 
-export function createInvoicesFromPaidTimesheets(selectedIds) {
-  const today = new Date();
-  const issuedAt = today.toISOString().slice(0, 10);
-  const due = new Date(today.getTime() + 30 * 86400000);
-  const dueDate = due.toISOString().slice(0, 10);
-  const year = today.getFullYear();
-
+// Read-only plan shared by the payroll preview and the draft writer.
+export function previewPaidTimesheets(selectedIds) {
   // Per-timesheet selection: when the caller passes demo timesheet ids,
   // only those rows are billed (and only their missing rates are
   // reported). With no selection, the old bulk behaviour bills every
@@ -156,6 +151,20 @@ export function createInvoicesFromPaidTimesheets(selectedIds) {
   });
 
   const groups = Object.values(byClient).filter((g) => g.items.length > 0);
+  const included = new Set(billable.map(t => String(t.id)));
+  selectedMissing.forEach(t => included.add(String(t.timesheetId)));
+  const unavailable = selected ? [...selected].filter(id => !included.has(id)) : [];
+  return { groups, selectedMissing, unavailable };
+}
+
+export function createInvoicesFromPaidTimesheets(selectedIds) {
+  const today = new Date();
+  const issuedAt = today.toISOString().slice(0, 10);
+  const due = new Date(today.getTime() + 30 * 86400000);
+  const dueDate = due.toISOString().slice(0, 10);
+  const year = today.getFullYear();
+
+  const { groups, selectedMissing } = previewPaidTimesheets(selectedIds);
   if (groups.length === 0) {
     const none = [];
     none.missingRates = selectedMissing;
