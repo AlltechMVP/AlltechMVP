@@ -68,6 +68,12 @@ export default function RecruiterBoard() {
   // Slice 7: an RLS denial is not an outage — show the denied state and
   // never fall back to the unscoped demo store.
   const [denied, setDenied] = useState(false);
+  // Batch 7: rejection reason is collected inline, not applied silently.
+  // Picking Rejected in the dropdown opens the reason box under the row;
+  // the status only changes on Confirm, and Cancel leaves it alone. Same
+  // pattern as the Candidate Pipeline (List.jsx, Batch 5).
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectNote, setRejectNote] = useState('');
 
   const load = async () => {
     try {
@@ -100,7 +106,7 @@ export default function RecruiterBoard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const updateStatus = async (applicationId, status) => {
+  const updateStatus = async (applicationId, status, note) => {
     const row = rows.find((r) => String(r.id) === String(applicationId));
     const demoId = row?.demoCandidateId;
     if (!demoId) {
@@ -109,7 +115,7 @@ export default function RecruiterBoard() {
     }
     const prev = rows;
     setRows((r) => r.map((x) => (String(x.id) === String(applicationId) ? { ...x, status } : x)));
-    const result = changeCandidateStatus(demoId, status, {});
+    const result = changeCandidateStatus(demoId, status, { note });
     if (!result) {
       setRows(prev);
       addToast({ type: 'error', message: 'Status transition not allowed.' });
@@ -126,6 +132,13 @@ export default function RecruiterBoard() {
       );
     }
     await load();
+  };
+
+  const confirmReject = (applicationId) => {
+    const note = rejectNote;
+    setRejectTarget(null);
+    setRejectNote('');
+    updateStatus(applicationId, 'Rejected', note);
   };
 
   if (loading) return <div className="p-4"><Loader label="Loading candidates" /></div>;
@@ -148,7 +161,8 @@ export default function RecruiterBoard() {
         const options = [...PIPELINE_STATUSES];
         if (!options.includes(status)) options.push(status);
         return (
-          <div key={r.id} className="border rounded-lg p-3 flex items-center justify-between">
+          <div key={r.id} className="border rounded-lg p-3">
+            <div className="flex items-center justify-between">
             <div>
               <div className="font-medium">{r.name}</div>
               <div className="text-xs text-gray-600">
@@ -166,7 +180,7 @@ export default function RecruiterBoard() {
                 className="border rounded px-2 py-1 text-sm"
                 value={status}
                 disabled={allowed.length === 0}
-                onChange={(e) => updateStatus(r.id, e.target.value)}
+                onChange={(e) => (e.target.value === 'Rejected' ? setRejectTarget(r.id) : updateStatus(r.id, e.target.value))}
                 aria-label={`Change status for ${r.name}`}
               >
                 {options.map(s => (
@@ -174,6 +188,31 @@ export default function RecruiterBoard() {
                 ))}
               </select>
             </div>
+            </div>
+            {rejectTarget === r.id && (
+              <div className="bg-red-50 border border-red-200 rounded p-2 space-y-1 mt-2">
+                <input
+                  value={rejectNote}
+                  onChange={e => setRejectNote(e.target.value)}
+                  className="w-full border rounded px-2 py-1 text-xs"
+                  placeholder="Rejection reason"
+                />
+                <div className="flex gap-1">
+                  <button
+                    onClick={() => confirmReject(r.id)}
+                    className="bg-red-600 text-white px-2 py-1 rounded text-xs font-medium"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    onClick={() => { setRejectTarget(null); setRejectNote(''); }}
+                    className="border px-2 py-1 rounded text-xs"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         );
       })}
