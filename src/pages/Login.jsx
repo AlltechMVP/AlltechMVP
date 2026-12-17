@@ -6,6 +6,8 @@ import { supabase } from "../lib/supabase";
 import { getDashboardRouteForRole } from "../utils/roleUtils";
 import { EyeIcon, EyeSlashIcon } from '@heroicons/react/24/outline';
 
+import { useAuth } from '@/context/AuthContext.jsx';
+
 export default function Login() {
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
@@ -15,28 +17,10 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [showDevPanel, setShowDevPanel] = useState(false);
 
+  const { role, devLoginAs } = useAuth();
   useEffect(() => {
-    const checkExistingSession = async () => {
-      if (isDev && localStorage.getItem('user')) {
-        navigate(getDashboardRouteForRole(mockUser.role));
-        return;
-      }
-
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user) {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('role')
-          .eq('id', session.user.id)
-          .single();
-        
-        const role = profile?.role || session.user.user_metadata?.role || 'recruiter';
-        navigate(getDashboardRouteForRole(role));
-      }
-    };
-
-    checkExistingSession();
-  }, [navigate]);
+    if (role) navigate(getDashboardRouteForRole(role), { replace: true });
+  }, [role, navigate]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -44,30 +28,9 @@ export default function Login() {
     setLoading(true);
 
     try {
-      if (isDev) {
-        localStorage.setItem("user", JSON.stringify(mockUser));
-        navigate(getDashboardRouteForRole(mockUser.role));
-        return;
-      }
-
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password
-      });
-
+      if (isDev) return devLoginAs(mockUser.role);
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
-
-      if (data?.user) {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('role')
-          .eq('id', data.user.id)
-          .single();
-
-        const role = profile?.role || data.user.user_metadata?.role || 'recruiter';
-        localStorage.setItem("user", JSON.stringify({ id: data.user.id, email: data.user.email, role }));
-        navigate(getDashboardRouteForRole(role));
-      }
     } catch (err) {
       setError(err.message || "Failed to sign in");
     } finally {
@@ -149,20 +112,12 @@ export default function Login() {
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {[
                   "ceo", "cfo", "recruiter", "client",
-                  "candidate", "admin", "sales",
-                  "branch", "director"
+                  "candidate", "admin", "sales-rep",
+                  "branch-manager", "director"
                 ].map((role) => (
                   <button
                     key={role}
-                    onClick={() => {
-                      const fakeUser = {
-                        email: `test.${role}@alltech.com`,
-                        role,
-                        name: `Test ${role.charAt(0).toUpperCase() + role.slice(1)}`
-                      };
-                      localStorage.setItem("user", JSON.stringify(fakeUser));
-                      navigate(getDashboardRouteForRole(role));
-                    }}
+                    onClick={() => devLoginAs(role)}
                     className="py-2 px-3 rounded bg-gray-200 hover:bg-gray-300 text-sm font-medium"
                   >
                     Log in as {role.charAt(0).toUpperCase() + role.slice(1)}

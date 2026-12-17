@@ -1,5 +1,5 @@
 
-export const isDev = import.meta.env.MODE !== 'production';
+export const isDev = import.meta.env.DEV === true;
 
 // Demo Mode: a separate demo deployment sets VITE_DEMO_MODE=true (and
 // points at the demo Supabase project, synthetic data only). Demo Mode
@@ -7,9 +7,7 @@ export const isDev = import.meta.env.MODE !== 'production';
 // one click without signing in and out. It does NOT enable the other
 // dev-only conveniences (mock user, devLoginAs) — demo sign-ins are real
 // test accounts. Production never sets this flag, so the switcher stays
-// off there. The demo database runs permissive demo-appropriate rules,
-// so the UI persona is authoritative in demo mode; production keeps the
-// strict RLS from slice 7.
+// off there. AuthProvider also verifies the presenter role.
 export const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
 
 // The persona/role switcher is available in local dev AND in Demo Mode.

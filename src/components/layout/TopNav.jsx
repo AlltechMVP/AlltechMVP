@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '@/context/AuthContext.jsx';
-import { isDemoMode, canUseRoleSwitcher } from '@/config/dev';
+import { isDemoMode } from '@/config/dev';
 import { useCapabilities } from '@/lib/capabilities';
 import QuickAdd from '@/components/QuickAdd.jsx';
 import QuickAddCandidate from '@/components/QuickAddCandidate.jsx';
@@ -22,7 +22,7 @@ const DEV_ROLES = [
 ];
 
 export default function TopNav() {
-  const { profile, role, roleOverride, setRoleOverride, signOut } = useAuth();
+  const { profile, canUseRoleSwitcher, role, roleOverride, setRoleOverride, signOut } = useAuth();
   const { hasCapability } = useCapabilities();
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);

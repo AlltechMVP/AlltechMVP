@@ -17,13 +17,13 @@ import Loader from '@/components/ui/Loader.jsx';
 // capability itself is revoked.
 // allowedRoles is kept as a legacy fallback but no route uses it anymore.
 export default function ProtectedRoute({ allowedRoles = [], allowedCapabilities = [], requireAuth = true, children }) {
-  const { loading, profile, role } = useAuth();
+  const { loading, session, profile, role, signOut } = useAuth();
   const { hasCapability, loading: capsLoading } = useCapabilities();
   const location = useLocation();
 
   if (loading) return <div className="p-4"><Loader label="Checking session…" /></div>;
 
-  const isLoggedIn = Boolean(profile?.id || profile?.email || role);
+  const isLoggedIn = Boolean(profile?.id && profile.id === session?.user?.id && profile.tenant_id && role);
   if (requireAuth && !isLoggedIn && !isDev) {
     return <Navigate to="/login" replace />;
   }
@@ -34,6 +34,10 @@ export default function ProtectedRoute({ allowedRoles = [], allowedCapabilities 
   }
 
   if (allowedCapabilities.length > 0 && !allowedCapabilities.every((c) => hasCapability(c))) {
+    if (location.pathname.replace(/\/+$/, '') === '/jobs' && getFallbackRoute(role, hasCapability) === '/jobs') {
+      return <main className="p-4"><p role="alert">Job access unavailable. Check your permissions.</p>
+        <button onClick={signOut}>Sign out</button></main>;
+    }
     // Pass where the user came from so the landing page can say why they
     // were sent here, instead of silently dropping them on a dashboard.
     return <Navigate to={getFallbackRoute(role, hasCapability)} replace state={{ deniedFrom: location.pathname }} />;

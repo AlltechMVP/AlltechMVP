@@ -8,15 +8,15 @@
 // Do NOT hand-edit the map: re-run ~/workspace/gen-capabilities.py after
 // any re-seed and diff the output. The DB (role_has_capability(), Slice 4)
 // enforces capabilities at the RLS level; this module is the UI layer —
-// it gates routes, nav links and buttons on the same grants, and falls
-// back to these defaults whenever the live grants table is unreachable
-// (notably the DEMO DB, which has no role_capabilities table).
+// it gates routes, nav links and buttons on the same grants, uses generated defaults only in demo and development.
 //
 // Deny-by-default: a capability not in the resolved set is denied.
 // Admin floor (break-glass, Dalton 2026-11-12): the admin role always
 // keeps permissions.manage + roles.assign, in the DB function and here,
 // regardless of the table.
 
+import { isDev, isDemoMode } from '@/config/dev';
+import { resolveGrants } from '@/lib/accessScope.mjs';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext.jsx';
@@ -191,107 +191,56 @@ export function resolveLiveCapabilities(rows) {
   return new Set(rows.map((r) => r.capability).filter(Boolean));
 }
 
-// --- Live grants (never-throw) -------------------------------------------
-// Reads the signed-in role's own rows. The role_capabilities RLS lets any
-// authenticated user SELECT their own role's rows; admin sees all. On the
-// DEMO DB the table does not exist at all, so the query errors and the
-// caller falls back to DEFAULT_CAPABILITIES. A 3s timeout keeps a hung
-// request from stalling the UI — the defaults are the safe fallback.
-const liveCache = new Map(); // role -> Promise<Set | null>
-const resolvedCache = new Map(); // role -> Set (live grants, per session)
-
+// Each verified profile object belongs to one session refresh. Never share
+// results between users, tenants or two sessions with the same account.
+let pending = new WeakMap();
 export function invalidateCapabilityCache() {
-  liveCache.clear();
-  resolvedCache.clear();
+  pending = new WeakMap();
 }
 
-function withTimeout(promise, ms) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); }),
-  ]).finally(() => clearTimeout(timer));
-}
-
-export async function fetchRoleCapabilities(role) {
-  if (!role) return null;
-  if (resolvedCache.has(role)) return resolvedCache.get(role);
-  if (!liveCache.has(role)) {
-    const p = withTimeout(
-      supabase
-        .from('role_capabilities')
-        .select('capability')
-        .eq('tenant_id', 'demo')
-        .eq('role', role)
-        .then(({ data, error }) => {
-          if (error) return null;
-          return resolveLiveCapabilities(data);
-        })
-        .catch(() => null),
-      3000,
-    ).then((caps) => {
-      if (caps) {
-        if (role === 'admin') {
-          ADMIN_FLOOR_CAPABILITIES.forEach((c) => caps.add(c));
-        }
-        resolvedCache.set(role, caps);
-      } else {
-        // No usable live result (table missing, denial, timeout): drop the
-        // cached promise so a later call retries instead of reusing null.
-        liveCache.delete(role);
-      }
-      return caps;
-    });
-    liveCache.set(role, p);
+export async function fetchRoleCapabilities(role, profile) {
+  if (!role || !profile?.id || !profile.tenant_id) return null;
+  if (!pending.has(profile)) pending.set(profile, new Map());
+  const requests = pending.get(profile);
+  if (!requests.has(role)) {
+    let timer;
+    const request = Promise.resolve().then(() => supabase.from('role_capabilities')
+      .select('capability').eq('tenant_id', profile.tenant_id).eq('role', role))
+      .then(({ data, error }) => error ? null : resolveLiveCapabilities(data))
+      .catch(() => null);
+    requests.set(role, Promise.race([
+      request, new Promise(resolve => { timer = setTimeout(() => resolve(null), 3000); }),
+    ]).finally(() => { clearTimeout(timer); requests.delete(role); }));
   }
-  return liveCache.get(role);
+  return requests.get(role);
 }
 
-// --- Hook ------------------------------------------------------------------
-// Resolves the EFFECTIVE role's capabilities (useAuth's role: roleOverride
-// in dev/Demo Mode, else the signed-in account's profile role). Starts from
-// the defaults so the first render is never an empty set, then refines with
-// the live grants when the table is reachable. Re-resolves on every role
-// change, so a Demo Mode persona switch never shows stale capabilities.
 export function useCapabilities() {
-  const { role } = useAuth();
-  const [caps, setCaps] = useState(() => getCapabilitiesForRole(role));
-  const [usingDefaults, setUsingDefaults] = useState(true);
-  const [loading, setLoading] = useState(true);
-
+  const { role, profile } = useAuth();
+  const [result, setResult] = useState(null);
   useEffect(() => {
-    let cancelled = false;
-    const fallback = getCapabilitiesForRole(role);
-    if (role === 'admin') {
-      ADMIN_FLOOR_CAPABILITIES.forEach((c) => fallback.add(c));
-    }
-    setCaps(fallback);
-    setUsingDefaults(true);
-    setLoading(true);
-    fetchRoleCapabilities(role).then((live) => {
-      if (cancelled) return;
-      if (live) {
-        setCaps(live);
-        setUsingDefaults(false);
-      }
-      setLoading(false);
-    });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [role]);
+    let active = true;
+    if (role && profile) {
+      fetchRoleCapabilities(role, profile).then(live => {
+        if (!active) return;
+        const fallback = isDev || isDemoMode;
+        const grants = resolveGrants(live, role, fallback, getCapabilitiesForRole, ADMIN_FLOOR_CAPABILITIES);
+        setResult({ profile, role, grants, usingDefaults: live === null && fallback });
+      });
+    } else setResult(null);
+    return () => { active = false; };
+  }, [role, profile]);
 
-  const hasCapability = (capability) => {
-    if (role === 'admin' && ADMIN_FLOOR_CAPABILITIES.includes(capability)) return true;
-    return caps.has(capability);
-  };
-
-  return { role, capabilities: caps, hasCapability, loading, usingDefaults };
+  const ready = Boolean(profile && role && result?.profile === profile && result.role === role);
+  const capabilities = ready ? result.grants : new Set();
+  return { role, capabilities, hasCapability: c => capabilities.has(c),
+    loading: Boolean(profile && role && !ready), usingDefaults: ready && result.usingDefaults };
 }
 
 // --- Denial redirect -------------------------------------------------------
 // When a capability-gated route denies a user, send them to the first
 // dashboard they CAN view (their own role's dashboard first, then any
-// dashboard capability they hold), else /jobs (auth-only, always open).
+// dashboard capability they hold), else /jobs (guarded, with an inline denial).
 // This avoids a redirect loop when a dashboard capability itself is revoked.
 const DASHBOARD_CAPS_IN_ORDER = [
   'dashboard.admin.view', 'dashboard.ceo.view', 'dashboard.cfo.view',

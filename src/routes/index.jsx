@@ -163,7 +163,7 @@ export default function AppRoutes() {
           <Route
             path="jobs"
             element={
-              <ProtectedRoute allowedCapabilities={[]}>
+              <ProtectedRoute allowedCapabilities={["jobs.view"]}>
                 <JobsList />
               </ProtectedRoute>
             }
