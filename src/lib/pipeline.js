@@ -1,3 +1,4 @@
+import { hasSharedLine, linkPaidSheet, matchSnapshot, sameDraft } from './draftSync.js';
 import { supabase } from '@/lib/supabase';
 import {
   getCandidates, setCandidates, normalizeStatus,
@@ -1823,16 +1824,26 @@ export async function syncTimesheetToSupabase(demo) {
     }
     // Slice 5: carry the invoice stamp (null when uninvoiced).
     const invoiceSupabaseId = demo.invoiceId
-      ? await resolveInvoiceSupabaseId(demo.invoiceId)
+      ? await resolveBillingLink(demo.invoiceId, demo)
       : null;
 
-    const { data: existing } = await supabase
+    if (demo.invoiceId && !invoiceSupabaseId) return 'failed';
+    const { data: existing, error: lookupError } = await supabase
       .from('timesheets')
       .select(TIMESHEET_SELECT)
       .eq('legacy_id', String(demo.id))
       .limit(1);
+    if (lookupError) return 'failed';
     const row = existing && existing.length > 0 ? existing[0] : null;
 
+    if (demo.invoiceId) {
+      if (!row || row.assignment_id !== assignmentSupabaseId || row.week_ending !== demo.weekEnding) return 'failed';
+      return linkPaidSheet(supabase, row, invoiceSupabaseId, demo);
+    }
+    if (row?.invoice_id) {
+      applySupabaseTimesheetToDemo(row, demo);
+      return 'supabase';
+    }
     if (!row) {
       const { data: created, error } = await supabase
         .from('timesheets')
@@ -1849,11 +1860,12 @@ export async function syncTimesheetToSupabase(demo) {
     const demoTime = Date.parse(demo.updatedAt || 0) || 0;
     const rowTime = Date.parse(row.updated_at || 0) || 0;
     if (demoTime >= rowTime) {
-      const { error } = await supabase
+      const query = supabase
         .from('timesheets')
         .update(timesheetPayload(demo, candidateUuid, assignmentSupabaseId, invoiceSupabaseId))
-        .eq('id', row.id);
-      if (error) return 'failed';
+        .eq('id', row.id).is('invoice_id', null);
+      const { data: saved, error } = await matchSnapshot(query, row).select('id');
+      if (error || saved?.length !== 1) return 'failed';
       await syncTimecardMirror(demo, assignmentSupabaseId);
       return 'demo';
     }
@@ -2123,6 +2135,17 @@ async function resolveInvoiceSupabaseId(demoInvoiceId) {
   return data && data.length > 0 ? data[0].id : null;
 }
 
+async function resolveBillingLink(demoInvoiceId, sheet) {
+  const demo = getInvoices().find(i => i.id === demoInvoiceId);
+  if (!demo || !demo.lineItems?.some(line => String(line.timesheetId) === String(sheet.id) &&
+    Number(line.hours) === Number(sheet.totalHours))) return null;
+  const clientId = await resolveClientSupabaseId(demo.clientId);
+  if (!clientId) return null;
+  const { data, error } = await supabase.from('invoices').select(INVOICE_SELECT)
+    .eq('legacy_id', String(demoInvoiceId)).limit(1);
+  return !error && data?.[0] && sameDraft(data[0], demo, clientId) ? data[0].id : null;
+}
+
 function invoicePayload(demo, clientSupabaseId) {
   return {
     client_id: clientSupabaseId,
@@ -2176,20 +2199,22 @@ function applySupabaseInvoiceToDemo(row, demo) {
  * Sync one demo invoice row to Supabase. Never throws. Returns
  * 'demo' | 'supabase' | 'created' | 'skipped' | 'failed'.
  */
-export async function syncInvoiceToSupabase(demo) {
+export async function syncInvoiceToSupabase(demo, { draftOnly = false } = {}) {
   try {
     if (!demo || !demo.clientId || !demo.invoiceNumber) return 'skipped';
     const clientSupabaseId = await resolveClientSupabaseId(demo.clientId);
     if (!clientSupabaseId) return 'skipped';
 
-    const { data: existing } = await supabase
+    const { data: existing, error: lookupError } = await supabase
       .from('invoices')
       .select(INVOICE_SELECT)
       .eq('legacy_id', String(demo.id))
       .limit(1);
+    if (lookupError) return 'failed';
     const row = existing && existing.length > 0 ? existing[0] : null;
 
     if (!row) {
+      if (await hasSharedLine(supabase, demo.lineItems)) return 'failed';
       const { data: created, error } = await supabase
         .from('invoices')
         .insert([invoicePayload(demo, clientSupabaseId)])
@@ -2200,15 +2225,18 @@ export async function syncInvoiceToSupabase(demo) {
       return 'created';
     }
 
+    if (!sameDraft(row, demo, clientSupabaseId)) return 'failed';
     stampDemoInvoice(demo, row.id);
+    if (draftOnly) return row.status === 'Draft' ? 'supabase' : 'failed';
     const demoTime = Date.parse(demo.updatedAt || 0) || 0;
     const rowTime = Date.parse(row.updated_at || 0) || 0;
     if (demoTime >= rowTime) {
-      const { error } = await supabase
+      const query = supabase
         .from('invoices')
         .update(invoicePayload(demo, clientSupabaseId))
         .eq('id', row.id);
-      if (error) return 'failed';
+      const { data: saved, error } = await matchSnapshot(query, row).select('id');
+      if (error || saved?.length !== 1) return 'failed';
       return 'demo';
     }
     applySupabaseInvoiceToDemo(row, demo);

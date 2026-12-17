@@ -1,3 +1,4 @@
+import { confirmDraft } from '../../lib/draftSync.js';
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   getTimesheets, setTimesheets, getAssignmentById, getCandidateById, getJobById,
@@ -182,6 +183,11 @@ export default function PayrollQueue() {
       addToast({ type: 'error', message: `Timesheet saved locally as "${newStatus}". It will sync to the shared store once the assignment record syncs — the row still shows the previous status.` });
       return;
     }
+    if (syncResult === 'supabase') {
+      setData(getTimesheets().map(mapDemoRow));
+      addToast({ type: 'info', message: 'Shared timecard changed. Review the latest status before continuing.' });
+      return;
+    }
     // Update the visible row in place — do not refetch, the sync may not
     // have landed yet and a stale fetch would overwrite the new status.
     setData((prev) => prev.map((r) => (r.id === row.id ? { ...r, payrollStatus: newStatus } : r)));
@@ -203,7 +209,34 @@ export default function PayrollQueue() {
   // because no bill rate resolves — shown before the user generates a draft.
   const missingRates = useMemo(() => getUnbillablePaidTimesheets(), [data]);
 
+  const [pendingDrafts, setPendingDrafts] = useState([]);
+  const [savingDrafts, setSavingDrafts] = useState(false);
+
+  const saveDrafts = async drafts => {
+    if (!canInvoice || savingDrafts) return;
+    setSavingDrafts(true);
+    try {
+      const confirmed = await Promise.all(drafts.map(invoice =>
+        confirmDraft(invoice, getTimesheets, syncInvoiceToSupabase, syncTimesheetToSupabase)
+      ));
+      const pending = drafts.filter((_, i) => !confirmed[i]);
+      setPendingDrafts(pending);
+      setData(getTimesheets().map(mapDemoRow));
+      const saved = drafts.filter((_, i) => confirmed[i]);
+      if (saved.length) {
+        const summary = saved.map(i => `${i.invoiceNumber} (${i.clientName}, ${i.total.toFixed(2)})`).join(', ');
+        addToast({ type: 'success', message: `Confirmed draft invoices and timecards: ${summary}` });
+      }
+      if (pending.length) {
+        addToast({ type: 'error', message: 'Some drafts or timecard links are unconfirmed. Review before billing.' });
+      }
+    } finally {
+      setSavingDrafts(false);
+    }
+  };
+
   const createInvoices = async () => {
+    if (savingDrafts || pendingDrafts.length) return;
     if (!canInvoice || statusFilter !== 'Paid' || !selected.size || !rows.length) return;
     const ids = validatedInvoiceIds(selected, pageRows, getTimesheets());
     if (!ids.length) {
@@ -221,33 +254,8 @@ export default function PayrollQueue() {
       }
       return;
     }
-    // Slice 5: sync the new invoices up FIRST, then the timesheets they
-    // stamped. The timesheet sync resolves the invoice's Supabase id by
-    // lookup, so it must wait until the invoice rows exist — syncing both
-    // concurrently raced and the stamps landed as NULL (verified live
-    // 2026-11-12: INV-2026-009 existed but both timesheets had
-    // invoice_id NULL until a later reconcile fixed them).
-    const results = await Promise.all(created.map((inv) => syncInvoiceToSupabase(inv)));
-    // Only invoices whose sync confirmed ('created' | 'demo' |
-    // 'supabase') count as shared. A 'failed' or 'skipped' invoice is
-    // local-only: its timesheets must not sync yet either, or their
-    // invoice stamp would land as NULL (the invoice row does not exist
-    // in Supabase for the lookup to resolve).
-    const syncedInvoices = created.filter((_, i) => results[i] !== 'failed' && results[i] !== 'skipped');
-    const failedInvoices = created.filter((_, i) => results[i] === 'failed' || results[i] === 'skipped');
-    const syncedIds = new Set(syncedInvoices.map((inv) => inv.id));
-    getTimesheets()
-      .filter((t) => t.invoiceId && syncedIds.has(t.invoiceId))
-      .forEach((t) => syncTimesheetToSupabase(t));
-    setData(getTimesheets().map(mapDemoRow));
-    setSelected(new Set());
-    if (syncedInvoices.length > 0) {
-      const summary = syncedInvoices.map(i => `${i.invoiceNumber} (${i.clientName}, $${i.total.toFixed(2)})`).join(', ');
-      addToast({ type: 'success', message: `Created ${syncedInvoices.length} invoice${syncedInvoices.length > 1 ? 's' : ''}: ${summary}` });
-    }
-    if (failedInvoices.length > 0) {
-      addToast({ type: 'error', message: `${failedInvoices.length} invoice${failedInvoices.length > 1 ? 's' : ''} saved locally but not to the shared store: ${failedInvoices.map((i) => i.invoiceNumber).join(', ')}` });
-    }
+    clearSelection();
+    await saveDrafts(created);
     if (missing.length > 0) {
       addToast({ type: 'info', message: `Skipped ${missing.length} paid timesheet${missing.length > 1 ? 's' : ''} with no bill rate: ${missing.map((m) => m.label).join('; ')}` });
     }
@@ -345,6 +353,16 @@ export default function PayrollQueue() {
         </p>
       ) : null}
 
+      {canInvoice && pendingDrafts.length > 0 && (
+        <div role="alert" className="mb-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+          Unconfirmed drafts: {pendingDrafts.map(i => i.invoiceNumber).join(', ')}.
+          Check shared records before billing. Retry uses the same drafts. If still unresolved, stop and reconcile.
+          <button className="ml-3 underline" disabled={savingDrafts} onClick={() => saveDrafts(pendingDrafts)}>
+            Retry sync
+          </button>
+        </div>
+      )}
+
       {usingFallback && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">
           Showing local demo data — the shared timesheets are unreachable right now. Changes here will sync when they come back.
@@ -372,7 +390,7 @@ export default function PayrollQueue() {
             <button onClick={clearSelection} className="text-xs text-blue-600 hover:underline">Clear</button>
             <button
               onClick={createInvoices}
-              disabled={selected.size === 0}
+              disabled={savingDrafts || pendingDrafts.length > 0 || selected.size === 0}
               title={selected.size ? '' : 'Select paid timesheets to invoice.'}
               className="ml-auto bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-green-700 disabled:bg-gray-300 disabled:text-gray-500"
             >
