@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasSharedLine, confirmDraft, sameDraft, linkPaidSheet } from '../src/lib/draftSync.js';
+import { persistPaidDraft, hasSharedLine, confirmDraft, sameDraft, linkPaidSheet } from '../src/lib/draftSync.js';
 
 const card = { id: 't', payrollStatus: 'Paid', invoiceId: 'inv-1', totalHours: 8 };
 const draft = { id: 'inv-1', invoiceNumber: 'INV-1', total: 240,
@@ -103,4 +103,22 @@ test('unlinked shared lines prevent duplicate billing even with mixed ID types',
   assert.equal(await hasSharedLine(db, [{ timesheetId: '4' }]), true);
   assert.equal(await hasSharedLine(db, [{ timesheetId: '5' }]), false);
   await assert.rejects(hasSharedLine(db, [{ timesheetId: 'offline' }]), /offline/);
+});
+
+test('atomic confirmation never starts separate link writes', async () => {
+  let linkWrites = 0;
+  assert.equal(await confirmDraft(draft, () => [card], async () => 'atomic',
+    () => { linkWrites++; }), true);
+  assert.equal(linkWrites, 0);
+});
+test('RPC passes the draft unchanged, fails closed on missing function or reply', async () => {
+  const db = { rpc: async (name, args) => {
+    assert.equal(name, 'save_paid_draft');
+    assert.deepEqual(args, { p_draft: invoice });
+    return { data: 123 };
+  } };
+  assert.equal(await persistPaidDraft(db, invoice), 123);
+  for (const reply of [{error: Error('unavailable')}, {}, {data: 0}]) {
+    assert.equal(await persistPaidDraft({rpc: async () => reply}, invoice), null);
+  }
 });

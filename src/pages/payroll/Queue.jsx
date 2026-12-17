@@ -224,7 +224,7 @@ export default function PayrollQueue() {
       setData(getTimesheets().map(mapDemoRow));
       const saved = drafts.filter((_, i) => confirmed[i]);
       if (saved.length) {
-        const summary = saved.map(i => `${i.invoiceNumber} (${i.clientName}, ${i.total.toFixed(2)})`).join(', ');
+        const summary = saved.map(i => `${i.invoiceNumber} (${i.clientName}, USD ${i.total.toFixed(2)})`).join(', ');
         addToast({ type: 'success', message: `Confirmed draft invoices and timecards: ${summary}` });
       }
       if (pending.length) {

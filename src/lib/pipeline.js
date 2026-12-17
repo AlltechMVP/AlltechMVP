@@ -1,4 +1,4 @@
-import { hasSharedLine, linkPaidSheet, matchSnapshot, sameDraft } from './draftSync.js';
+import { persistPaidDraft, hasSharedLine, linkPaidSheet, matchSnapshot, sameDraft } from './draftSync.js';
 import { supabase } from '@/lib/supabase';
 import {
   getCandidates, setCandidates, normalizeStatus,
@@ -2205,6 +2205,16 @@ export async function syncInvoiceToSupabase(demo, { draftOnly = false } = {}) {
     const clientSupabaseId = await resolveClientSupabaseId(demo.clientId);
     if (!clientSupabaseId) return 'skipped';
 
+    // Both interactive submission and background replay of an unsynced
+    // payroll draft must use the same transaction. No insert fallback.
+    const fromPayroll = demo.lineItems?.some(line => line.timesheetId != null);
+    if (draftOnly || (fromPayroll && !demo.supabaseInvoiceId && demo.status === 'Draft')) {
+      const id = await persistPaidDraft(supabase, invoicePayload(demo, clientSupabaseId));
+      if (!id) return 'failed';
+      stampDemoInvoice(demo, id);
+      return 'atomic';
+    }
+
     const { data: existing, error: lookupError } = await supabase
       .from('invoices')
       .select(INVOICE_SELECT)
@@ -2214,6 +2224,7 @@ export async function syncInvoiceToSupabase(demo, { draftOnly = false } = {}) {
     const row = existing && existing.length > 0 ? existing[0] : null;
 
     if (!row) {
+      if (fromPayroll) return 'failed';
       if (await hasSharedLine(supabase, demo.lineItems)) return 'failed';
       const { data: created, error } = await supabase
         .from('invoices')
@@ -2227,7 +2238,6 @@ export async function syncInvoiceToSupabase(demo, { draftOnly = false } = {}) {
 
     if (!sameDraft(row, demo, clientSupabaseId)) return 'failed';
     stampDemoInvoice(demo, row.id);
-    if (draftOnly) return row.status === 'Draft' ? 'supabase' : 'failed';
     const demoTime = Date.parse(demo.updatedAt || 0) || 0;
     const rowTime = Date.parse(row.updated_at || 0) || 0;
     if (demoTime >= rowTime) {

@@ -35,6 +35,7 @@ export async function confirmDraft(invoice, getSheets, saveInvoice, saveSheet) {
     if (!sheets.length || sheets.some((t, i) => !t || t.invoiceId !== invoice.id ||
       t.payrollStatus !== 'Paid' || Number(t.totalHours) !== Number(lines[i].hours))) return false;
     const result = await saveInvoice(invoice, { draftOnly: true });
+    if (result === 'atomic') return true;
     if (!['created', 'demo', 'supabase'].includes(result)) return false;
     const links = await Promise.allSettled(sheets.map(t => saveSheet(t)));
     return links.every(r => r.status === 'fulfilled' && ['demo', 'created'].includes(r.value));
@@ -58,4 +59,10 @@ export async function hasSharedLine(db, lines) {
     }
   }
   return false;
+}
+
+export async function persistPaidDraft(db, payload) {
+  const { data, error } = await db.rpc('save_paid_draft', { p_draft: payload });
+  if (error || !Number.isSafeInteger(data) || data <= 0) return null;
+  return data;
 }
