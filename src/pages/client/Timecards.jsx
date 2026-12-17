@@ -1,11 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import {
-  getTimesheetsForClient,
-  getAssignmentById, getCandidateById, getJobById, getClientById,
-  clientDecideTimesheet, getTimesheets
-} from '@/utils/storage';
-import { fetchTimesheets, reconcileTimesheets, isRlsDenied } from '@/lib/pipeline';
-import { useDemoClientId } from '@/lib/useDemoClientId';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useAuth } from '@/context/AuthContext.jsx';
+import { supabase } from '@/lib/supabase';
+import { useCapabilities } from '@/lib/capabilities';
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied } from '@/components/ui';
 import { useToasts } from '@/components/ui/ToastProvider.jsx';
@@ -17,132 +13,54 @@ const CLIENT_STATUS_COLORS = {
   'Rejected': 'bg-red-100 text-red-800',
 };
 
-// Slice 7 (thin): timecard approvals read Supabase timesheets (shared
-// across sessions) with a demo-store fallback filtered to the client's
-// company when Supabase is unreachable. Rows are also filtered in the app
-// to the signed-in client's company — RLS alone does not scope the demo
-// database (permissive dev policies) or the persona switcher (which fakes
-// the role without a client profile). Decisions still go through the demo
-// store (the canonical write path) and sync up from there via
-// queueTimesheetSync in clientDecideTimesheet. Each row carries
-// demoTimesheetId so decisions keep working on the demo row.
-function attachDemoTwins(timesheets) {
-  const demoRows = getTimesheets();
-  return timesheets.map((t) => {
-    const twin = demoRows.find((d) => String(d.supabaseTimesheetId) === String(t.id))
-      || demoRows.find((d) => String(d.id) === String(t.legacyId));
-    return { ...t, demoTimesheetId: twin ? twin.id : null };
-  });
-}
-
-function toRow(t) {
-  return {
-    id: t.id,
-    demoTimesheetId: t.demoTimesheetId || null,
-    candidateName: t.candidateName,
-    jobTitle: t.jobTitle,
-    weekEnding: t.weekEnding || '-',
-    totalHours: t.totalHours ?? 0,
-    clientStatus: t.clientApprovalStatus || 'Not Submitted',
-    clientDecidedAt: t.clientDecidedAt || null,
-    clientDecisionNote: t.approverNote || '',
-    _sortDate: t.clientDecidedAt || t.updatedAt || t.createdAt || '',
-  };
-}
-
-function mapDemoRow(t) {
-  const assignment = getAssignmentById(t.assignmentId);
-  const candidate = assignment ? getCandidateById(assignment.candidateId) : null;
-  const job = assignment ? getJobById(assignment.jobId) : null;
-  return {
-    id: t.id,
-    demoTimesheetId: t.id,
-    candidateName: candidate?.name || 'Unknown',
-    jobTitle: job?.title || 'Unknown',
-    weekEnding: t.weekEnding || '-',
-    totalHours: t.totalHours ?? 0,
-    clientStatus: t.clientApprovalStatus || 'Not Submitted',
-    clientDecidedAt: t.clientDecidedAt || null,
-    clientDecisionNote: t.clientDecisionNote || '',
-    _sortDate: t.submittedAt || t.updatedAt || t.createdAt || '',
-  };
-}
-
+// A presentation role is not a real supervisor. Never load the local
+// company-wide demo cache as a substitute for an authorized response.
 export default function ClientTimecards() {
+  const { profile, role } = useAuth();
+  const { loading, hasCapability } = useCapabilities();
+  if (loading) return <p>Checking access…</p>;
+  if (role !== 'client' || profile?.role !== 'client' || !profile.is_client_approver ||
+      profile.client_id == null || !hasCapability('timesheets.approve_client')) {
+    return <AccessDenied />;
+  }
+  return <ApprovalQueue key={JSON.stringify([profile.id, profile.tenant_id, profile.client_id])} />;
+}
+
+function ApprovalQueue() {
   const { addToast } = useToasts();
-  const demoClientId = useDemoClientId();
   const [timesheets, setTimesheets] = useState([]);
-  const [client, setClient] = useState(null);
   const [filter, setFilter] = useState('Pending');
   const [rejectModal, setRejectModal] = useState(null);
   const [rejectNote, setRejectNote] = useState('');
-  const [usingFallback, setUsingFallback] = useState(false);
-  // Slice 7: an RLS denial is not an outage — show the denied state and
-  // never fall back to the unscoped demo store.
-  const [denied, setDenied] = useState(false);
-
-  // The client whose rows this page may show (the signed-in user's
-  // company, or the demo client when the session has no client link).
-  const loadFromSupabase = async () => {
-    // Render fast from Supabase, then reconcile in the background and
-    // refresh. Rows are filtered in the app to the client's company —
-    // RLS alone does not scope the demo database or the persona switcher.
-    const rows = await fetchTimesheets();
-    setTimesheets(attachDemoTwins(rows.filter((t) => t.clientLegacyId === demoClientId)).map(toRow));
-    setClient(getClientById(demoClientId));
-    reconcileTimesheets()
-      .then((fresh) => {
-        setTimesheets(attachDemoTwins(fresh.filter((t) => t.clientLegacyId === demoClientId)).map(toRow));
-      })
-      .catch(() => {});
-  };
-
-  const loadFromDemo = () => {
-    setClient(getClientById(demoClientId));
-    setTimesheets(getTimesheetsForClient(demoClientId).map(mapDemoRow));
-  };
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [revision, refresh] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const lock = useRef(false);
+  const alive = useRef(false);
 
   useEffect(() => {
-    let mounted = true;
+    let active = true;
+    alive.current = true;
+    setLoading(true);
+    setError('');
+    setTimesheets([]);
     (async () => {
       try {
-        await loadFromSupabase();
-        if (mounted) setUsingFallback(false);
-      } catch (err) {
-        if (isRlsDenied(err)) { if (mounted) setDenied(true); return; }
-        // The shared fetch failed: try the reconcile (it re-syncs and
-        // re-fetches) before falling back to local demo data.
-        try {
-          const rows = await reconcileTimesheets();
-          if (!mounted) return;
-          setTimesheets(attachDemoTwins(rows.filter((t) => t.clientLegacyId === demoClientId)).map(toRow));
-          setClient(getClientById(demoClientId));
-          setUsingFallback(false);
-        } catch (err2) {
-          if (isRlsDenied(err2)) { if (mounted) setDenied(true); return; }
-          if (mounted) { loadFromDemo(); setUsingFallback(true); }
-        }
+        const { data, error } = await supabase.rpc('client_time_queue');
+        if (error || !Array.isArray(data)) throw new Error();
+        if (active) setTimesheets(data);
+      } catch {
+        if (active) setError('Unable to verify assigned timecards. Please retry.');
+      } finally {
+        if (active) setLoading(false);
       }
     })();
-    return () => { mounted = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [demoClientId]);
-
-  // Resolve the demo timesheet id for a decision; reconcile first if the
-  // row has no demo twin yet.
-  const resolveDemoTimesheetId = async (row) => {
-    if (row.demoTimesheetId) return row.demoTimesheetId;
-    try {
-      const fresh = await reconcileTimesheets();
-      const match = attachDemoTwins(fresh).find((t) => String(t.id) === String(row.id));
-      return match?.demoTimesheetId || null;
-    } catch {
-      return null;
-    }
-  };
+    return () => { active = false; alive.current = false; };
+  }, [revision]);
 
   const rows = useMemo(() => {
-    let items = timesheets;
+    let items = [...timesheets];
 
     if (filter === 'Pending') {
       items = items.filter(r => r.clientStatus === 'Submitted');
@@ -155,44 +73,38 @@ export default function ClientTimecards() {
     return items.sort((a, b) => (b._sortDate || '').localeCompare(a._sortDate || ''));
   }, [timesheets, filter]);
 
-  const handleApprove = async (row) => {
-    const demoId = await resolveDemoTimesheetId(row);
-    if (!demoId) {
-      addToast({ type: 'error', message: 'That timecard is not in local demo data yet — reload the page and try again.' });
-      return;
+  async function decide(row, decision, note = '') {
+    if (!row || lock.current) return;
+    lock.current = true;
+    setSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('decide_client_time', {
+        sheet: row.id, seen: row.version, decision, note,
+      });
+      if (error || data !== row.id) throw new Error();
+      if (alive.current) addToast({ type: 'success', message: 'Timecard ' + decision.toLowerCase() + '.' });
+    } catch {
+      if (alive.current) addToast({ type: 'error',
+        message: 'Decision unconfirmed. Check the refreshed timecard and your access before retrying.' });
+    } finally {
+      if (alive.current) {
+        setRejectModal(null);
+        setRejectNote('');
+        setSaving(false);
+        setLoading(true);
+        refresh(n => n + 1);
+      }
+      lock.current = false;
     }
-    const result = clientDecideTimesheet(demoId, 'Approved');
-    if (result) {
-      addToast({ type: 'success', message: 'Timecard approved.' });
-      // Update the row in place — do not refetch, the sync may not have
-      // landed yet and a stale fetch would overwrite the new status.
-      setTimesheets((prev) => prev.map((t) => (t.id === row.id
-        ? { ...t, clientStatus: 'Approved', clientDecidedAt: new Date().toISOString() }
-        : t)));
-    }
-  };
+  }
 
-  const handleRejectConfirm = async () => {
+  function handleRejectConfirm() {
     if (!rejectNote.trim()) {
       addToast({ type: 'error', message: 'Please provide a rejection reason.' });
       return;
     }
-    const row = rejectModal;
-    const demoId = await resolveDemoTimesheetId(row);
-    if (!demoId) {
-      addToast({ type: 'error', message: 'That timecard is not in local demo data yet — reload the page and try again.' });
-      return;
-    }
-    const result = clientDecideTimesheet(demoId, 'Rejected', { note: rejectNote.trim() });
-    if (result) {
-      addToast({ type: 'success', message: 'Timecard rejected.' });
-      setRejectModal(null);
-      setRejectNote('');
-      setTimesheets((prev) => prev.map((t) => (t.id === row.id
-        ? { ...t, clientStatus: 'Rejected', clientDecisionNote: rejectNote.trim(), clientDecidedAt: new Date().toISOString() }
-        : t)));
-    }
-  };
+    decide(rejectModal, 'Rejected', rejectNote.trim());
+  }
 
   const columns = [
     { key: 'candidateName', header: 'Candidate', render: (v) => <span className="font-medium">{v}</span> },
@@ -219,13 +131,13 @@ export default function ClientTimecards() {
       return (
         <div className="flex gap-2">
           <button
-            onClick={() => handleApprove(row)}
+            disabled={saving} onClick={() => decide(row, 'Approved')}
             className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1 rounded text-xs font-medium"
           >
             Approve
           </button>
           <button
-            onClick={() => { setRejectModal(row); setRejectNote(''); }}
+            disabled={saving} onClick={() => { setRejectModal(row); setRejectNote(''); }}
             className="bg-red-600 hover:bg-red-700 text-white px-3 py-1 rounded text-xs font-medium"
           >
             Reject
@@ -235,25 +147,13 @@ export default function ClientTimecards() {
     }},
   ];
 
-  if (denied) {
-    return <AccessDenied />;
-  }
+  if (loading) return <p role="status">Loading assigned timecards…</p>;
+  if (error) return <div className="p-4"><p role="alert">{error}</p>
+    <button onClick={() => refresh(n => n + 1)}>Retry</button></div>;
 
   return (
     <div className="p-4 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h1 className="text-xl font-semibold">Timecard Approvals</h1>
-          {client && <p className="text-sm text-gray-500 mt-1">{client.name}</p>}
-        </div>
-      </div>
-
-      {usingFallback && (
-        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">
-          Showing local demo data — the shared timesheets are unreachable right now. Decisions here will sync when they come back.
-        </p>
-      )}
-
+      <h1 className="text-xl font-semibold mb-4">Timecard Approvals</h1>
       <div className="flex items-center gap-3 mb-4">
         <label className="text-sm text-gray-600">Show:</label>
         <select
@@ -267,7 +167,7 @@ export default function ClientTimecards() {
       </div>
 
       {rows.length === 0 ? (
-        <Empty title="No timecards awaiting approval" hint="Timecards submitted for your jobs will appear here." />
+        <Empty title="No matching timecards" hint="Only timecards assigned to you appear here." />
       ) : (
         <DataTable columns={columns} rows={rows} pageSize={10} />
       )}
@@ -286,13 +186,13 @@ export default function ClientTimecards() {
             />
             <div className="flex justify-end gap-2 mt-4">
               <button
-                onClick={() => { setRejectModal(null); setRejectNote(''); }}
+                disabled={saving} onClick={() => { setRejectModal(null); setRejectNote(''); }}
                 className="px-4 py-2 text-sm border rounded hover:bg-gray-50"
               >
                 Cancel
               </button>
               <button
-                onClick={handleRejectConfirm}
+                disabled={saving} onClick={handleRejectConfirm}
                 className="px-4 py-2 text-sm bg-red-600 text-white rounded hover:bg-red-700 font-medium"
               >
                 Confirm Rejection
