@@ -1,10 +1,11 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   getTimesheets, setTimesheets, getAssignmentById, getCandidateById, getJobById,
   createInvoicesFromPaidTimesheets, getUnbillablePaidTimesheets,
   now
 } from '@/utils/storage';
 import { fetchTimesheets, reconcileTimesheets, syncTimesheetToSupabase, syncInvoiceToSupabase, isRlsDenied } from '@/lib/pipeline';
+import { isInvoiceCandidate, pageInvoiceIds, validatedInvoiceIds } from './invoiceSelection.js';
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied } from '@/components/ui';
 import { useToasts } from '@/components/ui/ToastProvider.jsx';
@@ -76,6 +77,11 @@ export default function PayrollQueue() {
   // for billing. Nothing is checked by default — invoicing is deliberate,
   // so a bulk click can no longer sweep in a Paid timesheet nobody picked.
   const [selected, setSelected] = useState(() => new Set());
+  const [pageRows, setPageRows] = useState([]);
+  const onPageRowsChange = useCallback((nextRows) => {
+    setPageRows(nextRows);
+    setSelected(prev => prev.size ? new Set() : prev);
+  }, []);
   // Slice 7: an RLS denial is not an outage — show the denied state and
   // never fall back to the unscoped demo store.
   const [denied, setDenied] = useState(false);
@@ -184,16 +190,13 @@ export default function PayrollQueue() {
 
   const billableCount = data.filter(t => t.payrollStatus === 'Paid' && !t.invoiceId && (t.totalHours || 0) > 0).length;
 
-  // A row is selectable for invoicing when it is a Paid, uninvoiced
-  // timesheet with hours and a local demo row to bill from.
-  const isBillable = (row) => row.payrollStatus === 'Paid' && !row.invoiceId && (row.totalHours || 0) > 0 && !!row.demoTimesheetId;
-  const billableIds = () => data.filter(isBillable).map((t) => t.demoTimesheetId);
+  const canInvoice = hasCapability('invoices.manage');
   const toggleSelect = (demoId) => setSelected((prev) => {
     const next = new Set(prev);
     if (next.has(demoId)) next.delete(demoId); else next.add(demoId);
     return next;
   });
-  const selectAllBillable = () => setSelected(new Set(billableIds()));
+  const selectAllBillable = () => setSelected(pageInvoiceIds(pageRows));
   const clearSelection = () => setSelected(new Set());
 
   // Slice 1 (ATS/CRM milestone): paid timesheets that cannot be invoiced
@@ -201,7 +204,14 @@ export default function PayrollQueue() {
   const missingRates = useMemo(() => getUnbillablePaidTimesheets(), [data]);
 
   const createInvoices = async () => {
-    const created = createInvoicesFromPaidTimesheets([...selected]);
+    if (!canInvoice || statusFilter !== 'Paid' || !selected.size || !rows.length) return;
+    const ids = validatedInvoiceIds(selected, pageRows, getTimesheets());
+    if (!ids.length) {
+      clearSelection();
+      addToast({ type: 'info', message: 'Timesheets changed. Refresh and review your selection.' });
+      return;
+    }
+    const created = createInvoicesFromPaidTimesheets(ids);
     const missing = created.missingRates || [];
     if (created.length === 0) {
       if (missing.length > 0) {
@@ -251,7 +261,7 @@ export default function PayrollQueue() {
 
   const columns = [
     { key: 'bill', header: 'Bill', render: (_, row) => {
-      if (!isBillable(row)) return <span className="text-gray-300">-</span>;
+      if (!canInvoice || !isInvoiceCandidate(row)) return <span className="text-gray-300">-</span>;
       return (
         <input
           type="checkbox"
@@ -346,7 +356,7 @@ export default function PayrollQueue() {
         {PAYROLL_STATUS_OPTIONS.map(s => (
           <button
             key={s}
-            onClick={() => setStatusFilter(s)}
+            onClick={() => { clearSelection(); setStatusFilter(s); }}
             className={`px-3 py-1.5 rounded-lg text-sm font-medium border ${
               statusFilter === s
                 ? 'bg-blue-600 text-white border-blue-600'
@@ -356,20 +366,20 @@ export default function PayrollQueue() {
             {s}
           </button>
         ))}
-        {billableCount > 0 && (
+        {statusFilter === 'Paid' && canInvoice && rows.length > 0 && (
           <>
-            <button onClick={selectAllBillable} className="text-xs text-blue-600 hover:underline">Select all</button>
+            <button disabled={!pageRows.some(isInvoiceCandidate)} onClick={selectAllBillable} className="text-xs text-blue-600 hover:underline">Select this page</button>
             <button onClick={clearSelection} className="text-xs text-blue-600 hover:underline">Clear</button>
+            <button
+              onClick={createInvoices}
+              disabled={selected.size === 0}
+              title={selected.size ? '' : 'Select paid timesheets to invoice.'}
+              className="ml-auto bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-green-700 disabled:bg-gray-300 disabled:text-gray-500"
+            >
+              Create invoices ({selected.size} selected)
+            </button>
           </>
         )}
-        <button
-          onClick={createInvoices}
-          disabled={selected.size === 0 || !hasCapability('invoices.manage')}
-          title={!hasCapability('invoices.manage') ? 'You do not have permission to create invoices.' : selected.size === 0 ? 'Select paid timesheets to invoice.' : ''}
-          className="ml-auto bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-green-700 disabled:bg-gray-300 disabled:text-gray-500"
-        >
-          Create invoices ({selected.size} selected)
-        </button>
       </div>
 
       {rows.length === 0 ? (
@@ -378,7 +388,7 @@ export default function PayrollQueue() {
           hint={statusFilter === 'Ready' ? 'Approved timesheets that pass compliance checks will appear here.' : `No timesheets with "${statusFilter}" status.`}
         />
       ) : (
-        <DataTable columns={columns} rows={rows} pageSize={15} />
+        <DataTable columns={columns} rows={rows} pageSize={15} onPageRowsChange={onPageRowsChange} />
       )}
     </div>
   );

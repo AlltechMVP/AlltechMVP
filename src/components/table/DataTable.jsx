@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useLayoutEffect } from 'react';
 
-export default function DataTable({ columns, rows, pageSize = 10, searchable = true }) {
+export default function DataTable({ columns, rows, pageSize = 10, searchable = true, onPageRowsChange }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState({ key: null, dir: 'asc' });
   const [page, setPage] = useState(1);
@@ -31,7 +31,16 @@ export default function DataTable({ columns, rows, pageSize = 10, searchable = t
   // empty one ("11-1 of 1", "Page 2 / 1").
   const safePage = Math.min(page, totalPages);
   const start = (safePage - 1) * pageSize;
-  const pageRows = filtered.slice(start, start + pageSize);
+  const pageRows = useMemo(
+    () => filtered.slice(start, start + pageSize),
+    [filtered, start, pageSize]
+  );
+
+  // Publish only rendered rows. A stable callback avoids resetting selection
+  // on unrelated parent renders (for example, checking one row).
+  useLayoutEffect(() => {
+    onPageRowsChange?.(pageRows);
+  }, [onPageRowsChange, pageRows]);
 
   const onSort = (key) => setSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
 
