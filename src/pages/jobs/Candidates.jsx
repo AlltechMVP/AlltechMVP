@@ -23,13 +23,14 @@ const STATUS_COLORS = {
   'Reviewed': 'bg-blue-100 text-blue-800',
   'Submitted': 'bg-indigo-100 text-indigo-800',
   'Interview': 'bg-purple-100 text-purple-800',
+  'Scheduled': 'bg-indigo-100 text-indigo-800',
   'Hired': 'bg-emerald-100 text-emerald-800',
   'Rejected': 'bg-red-100 text-red-800',
   'Active Assignment': 'bg-green-100 text-green-800',
   'Assignment Ended': 'bg-orange-100 text-orange-800',
 };
 
-const FILTER_OPTIONS = ['All', 'Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Rejected'];
+const FILTER_OPTIONS = ['All', 'Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Scheduled', 'Rejected'];
 
 // Slice 1 (thin): per-job candidates read from Supabase (shared) with a
 // demo-store fallback. Writes still go to the demo row, then sync.

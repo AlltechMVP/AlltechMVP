@@ -54,16 +54,21 @@ export async function saveStep(db, row, patch) {
   return data;
 }
 
+import {siteInstant} from './placement.js';
+
 export async function place(db, row, fields) {
   if (row.status !== 'Hired' || !row.updatedAt || !row.candidateId || !row.jobId)
     throw Error('Refresh and verify this hire first.');
   if (!fields.start || ![fields.pay,fields.bill].every(x => /^\d+(\.\d{1,2})?$/.test(x) && Number(x)>0))
     throw Error('Enter a start date and positive pay and bill rates.');
+  if(fields.cleared!==true) throw Error('Confirm onboarding clearance before reserving a seat.');
+  const instant=siteInstant(fields.start,fields.time,fields.zone);
   const { data, error } = await db.rpc('place_hired_application', {
     application: row.id, person: row.candidateId, job: row.jobId, seen: row.updatedAt,
-    starts: fields.start, pay: Number(fields.pay), bill: Number(fields.bill),
+    starts: fields.start, instant, zone:fields.zone, cleared:true, pay: Number(fields.pay), bill: Number(fields.bill),
   });
-  if (error || !data?.assignment_id || data.application_id !== row.id)
+  if(error?.message==='Full') throw Error('Order full · 0 seats available. Refresh to see current coverage.');
+  if (error || data?.status!=='Scheduled' || !data?.assignment_id || data.application_id !== row.id)
     throw Error('Placement unconfirmed. Check the order and existing assignments before retrying.');
   return data;
 }

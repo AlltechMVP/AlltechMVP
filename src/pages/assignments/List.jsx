@@ -5,7 +5,7 @@ import { fetchAssignments, reconcileAssignments, isRlsDenied } from '@/lib/pipel
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied, Loader } from '@/components/ui';
 
-const STATUS_OPTIONS = ['All', 'Active', 'Ended', 'On Hold'];
+const STATUS_OPTIONS = ['All', 'Scheduled', 'Cancelled', 'Active', 'Ended', 'On Hold'];
 
 // Slice 2 (thin): the assignments list reads Supabase (shared across
 // sessions) with a demo-store fallback when Supabase is unreachable.
@@ -24,9 +24,10 @@ function attachDemoTwins(assignments) {
 function toRow(a) {
   return {
     id: a.id,
+    managed: a.legacyId?.startsWith('placement-'),
     demoAssignmentId: a.demoAssignmentId || null,
     candidate: a.candidateName,
-    candidateStatus: a.status === 'Active' ? 'Active Assignment' : a.candidateStatus,
+    candidateStatus: a.status === "Scheduled" ? "Scheduled" : a.status === "Active" ? "Active Assignment" : a.candidateStatus,
     job: a.jobTitle,
     startDate: a.startDate || '-',
     status: a.status,
@@ -42,9 +43,10 @@ function mapDemoRow(a) {
   const job = getJobById(a.jobId);
   return {
     id: a.id,
+    managed: String(a.id).startsWith('placement-'),
     demoAssignmentId: a.id,
     candidate: cand?.name || a.candidateId,
-    candidateStatus: a.status === 'Active' ? 'Active Assignment' : cand?.status || '-',
+    candidateStatus: a.status === "Scheduled" ? "Scheduled" : a.status === "Active" ? "Active Assignment" : cand?.status || '-',
     job: job?.title || a.jobId,
     startDate: a.startDate || '-',
     status: a.status,
@@ -142,7 +144,9 @@ export default function AssignmentsList() {
     { key: 'payRate', header: 'Pay Rate' },
     { key: 'billRate', header: 'Bill Rate' },
     { key: 'updated', header: 'Updated' },
-    { key: 'id', header: '', render: (_, row) => (
+    { key: 'id', header: '', render: (_, row) => row.managed ? (
+      <Link to="/candidates" className="text-blue-700 text-xs">View pipeline</Link>
+    ) : (
       <Link to={`/assignments/${row.demoAssignmentId || row.id}`} className="text-blue-600 hover:underline text-xs">Edit</Link>
     )},
   ];
@@ -156,10 +160,10 @@ export default function AssignmentsList() {
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-xl font-semibold">Assignments</h1>
         <Link
-          to="/assignments/new"
+          to="/candidates"
           className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700"
         >
-          Create Assignment
+          Schedule from pipeline
         </Link>
       </div>
 

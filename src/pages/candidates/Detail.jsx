@@ -178,7 +178,7 @@ export default function CandidateDetail() {
 
         <ApplicationActions key={candidate.id} row={candidate} refresh={load} />
 
-        {allowed.length === 0 && !hasActiveAssignment && (
+        {allowed.length === 0 && status !== 'Scheduled' && !hasActiveAssignment && (
           <p className="text-sm text-gray-400 italic">No pipeline actions available for this status.</p>
         )}
 

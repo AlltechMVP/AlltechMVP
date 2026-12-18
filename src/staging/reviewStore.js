@@ -1,3 +1,4 @@
+import {coverage} from '../lib/placement';
 // Browser-only review client. No imports of a network client or remote credentials.
 import { seedIfMissing, getCandidates, getJobs, getClients, getAssignments, getTimesheets } from '../utils/storage';
 const key = 'alltech_stage_v1';
@@ -103,29 +104,57 @@ function from(table){
   return q;
 }
 async function rpc(name,args={}){
-  if (name==='place_hired_application' && account==='admin') {
+  if (['place_hired_application','change_scheduled_placement'].includes(name) && account==='admin') {
     const execute = () => {
       const db=read();
       const a=db.applications.find(r=>r.id===args.application&&r.candidate_id===args.person&&r.job_id===args.job);
       const job=db.jobs.find(j=>j.id===args.job);
-      if(!a || !job || !args.starts || !(args.pay>0&&args.bill>0)) return fail('Invalid placement');
-      const token='placement-'+a.id;
-      let saved=db.assignments.find(r=>r.status==='Active'&&r.job_id===a.job_id&&r.candidate_id===a.candidate_id);
-      if (saved) {
-        if(saved.legacy_id!==token || a.status!=='Active Assignment'||saved.start_date!==args.starts||
-          saved.pay_rate!==args.pay||saved.bill_rate!==args.bill) return fail('Conflict');
-      } else {
+      if(!a || !job || !args.seen) return fail('Invalid placement');
+      const at=now();
+      const latest=a.history?.at(-1);
+      const receipt=id=>result({application_id:a.id,assignment_id:id,history:a.history,updated_at:a.updated_at,status:a.status});
+      let saved, to, extra;
+      if(name==='place_hired_application'){
+        if(!args.cleared || !args.starts || !args.zone || !Number.isFinite(Date.parse(args.instant)) ||
+          !(args.pay>0&&args.bill>0)) return fail('Invalid placement');
+        saved=db.assignments.find(r=>['Active','Scheduled'].includes(r.status)&&r.job_id===a.job_id&&r.candidate_id===a.candidate_id);
+        if(saved){
+          if(a.status!=='Scheduled'||saved.id!==latest?.assignmentId||latest.seen!==args.seen||
+            saved.start_date!==args.starts||latest.instant!==args.instant||latest.zone!==args.zone||
+            saved.pay_rate!==args.pay||saved.bill_rate!==args.bill) return fail('Conflict');
+          return receipt(saved.id);
+        }
         if(a.status!=='Hired'||a.updated_at!==args.seen||a.client_decision==='Rejected'||job.status!=='Open') return fail('Stale');
-        const at=now();
-        saved={id:Math.max(0,...db.assignments.map(r=>r.id))+1,legacy_id:token,candidate_id:a.candidate_id,
-          job_id:a.job_id,tenant_id:tenant,start_date:args.starts,pay_rate:args.pay,bill_rate:args.bill,status:'Active',updated_at:at};
+        if(!(coverage(job,db.assignments).available>0)) return fail('Full');
+        to='Scheduled';
+        saved={id:Math.max(0,...db.assignments.map(r=>r.id))+1,legacy_id:'placement-'+a.id+'-'+crypto.randomUUID(),
+          candidate_id:a.candidate_id,job_id:a.job_id,tenant_id:tenant,start_date:args.starts,
+          pay_rate:args.pay,bill_rate:args.bill,status:to,updated_at:at};
         db.assignments.push(saved);
-        a.history=[...(a.history||[]),{at,by:user.email,from:'Hired',to:'Active Assignment',assignmentId:saved.id}];
-        a.status='Active Assignment';
-        a.updated_at=at;
-        persist(db);
+        extra={instant:args.instant,zone:args.zone,cleared:true};
+      }else{
+        const cancel=args.operation==='CancelSeat';
+        if(!cancel && args.operation!=='Start') return fail('Invalid action');
+        saved=db.assignments.find(r=>r.id===args.reservation&&r.candidate_id===a.candidate_id&&r.job_id===a.job_id);
+        if(!saved||latest?.assignmentId!==saved.id) return fail('Missing reservation');
+        to=cancel?'Hired':'Active Assignment';
+        if(latest.seen===args.seen && a.status===to && latest.note===args.reason && latest.cleared===args.cleared)
+          return receipt(saved.id);
+        if(a.updated_at!==args.seen||saved.status!=='Scheduled'||a.status!=='Scheduled') return fail('Stale');
+        if(cancel && !args.reason?.trim()) return fail('Reason required');
+        if(!cancel){
+          if(!args.cleared||!latest.cleared||job.status!=='Open'||a.client_decision==='Rejected') return fail('Not cleared');
+          if(!(Date.parse(at)>=Date.parse(latest.instant))) return fail('Too early');
+        }
+        saved.status=cancel?'Cancelled':'Active';
+        saved.updated_at=at;
+        extra={note:args.reason,cleared:args.cleared};
       }
-      return result({application_id:a.id,assignment_id:saved.id,history:a.history,updated_at:a.updated_at});
+      a.history=[...(a.history||[]),{at,by:user.email,from:a.status,to,assignmentId:saved.id,seen:args.seen,...extra}];
+      a.status=to;
+      a.updated_at=at;
+      persist(db);
+      return receipt(saved.id);
     };
     return navigator.locks ? navigator.locks.request('review-placement',execute) : execute();
   }
