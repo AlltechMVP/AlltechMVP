@@ -769,11 +769,12 @@ export async function syncAssignmentToSupabase(demo) {
     const jobId = await resolveJobId(demo.jobId);
     if (!jobId) return 'skipped';
 
-    const { data: existing } = await supabase
+    const { data: existing, error: lookupError } = await supabase
       .from('assignments')
       .select(ASSIGNMENT_SELECT)
       .eq('legacy_id', String(demo.id))
       .limit(1);
+    if (lookupError || !Array.isArray(existing)) return 'failed';
     const row = existing && existing.length > 0 ? existing[0] : null;
 
     if (!row) {
@@ -783,10 +784,12 @@ export async function syncAssignmentToSupabase(demo) {
         .select('id')
         .single();
       if (error || !created) return 'failed';
+      demo.supabaseAssignmentId = created.id;
       stampDemoAssignment(demo, created.id);
       return 'created';
     }
 
+    demo.supabaseAssignmentId = row.id;
     stampDemoAssignment(demo, row.id);
     const demoTime = Date.parse(demo.updatedAt || 0) || 0;
     const rowTime = Date.parse(row.updated_at || 0) || 0;
