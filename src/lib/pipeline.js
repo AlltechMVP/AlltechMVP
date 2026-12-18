@@ -372,14 +372,16 @@ export function pickPersonRow(rows) {
 
 async function findOrCreatePerson(demo) {
   const email = (demo.email || '').trim().toLowerCase();
+  if (!email || email.includes('*')) return null;
   if (personLookupInflight.has(email)) return personLookupInflight.get(email);
   const lookup = (async () => {
-    const { data } = await supabase
+    const { data, error: lookupError } = await supabase
       .from('candidates')
       .select('id,status,legacy_id')
-      .eq('email', email)
-      .limit(1);
-    if (data && data.length > 0) return data[0];
+      .ilike('email', email.replace(/[\\%_]/g, '\\$&'))
+      .limit(2);
+    if (lookupError || !Array.isArray(data) || data.length > 1) return null;
+    if (data.length) return data[0];
     const id = crypto.randomUUID();
     const { data: created, error } = await supabase
       .from('candidates')
@@ -492,13 +494,14 @@ export async function syncCandidateToSupabase(demo) {
     const person = await findOrCreatePerson(demo);
     if (!person) return 'failed';
 
-    const { data: existing } = await supabase
+    const { data: existing, error: applicationError } = await supabase
       .from('applications')
       .select(APP_SELECT)
       .eq('candidate_id', person.id)
       .eq('job_id', jobId)
       .limit(1);
-    const app = existing && existing.length > 0 ? existing[0] : null;
+    if (applicationError || !Array.isArray(existing)) return 'failed';
+    const app = existing[0] || null;
 
     if (!app) {
       const { data: created, error } = await supabase

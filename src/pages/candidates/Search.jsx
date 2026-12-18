@@ -1,12 +1,14 @@
+import { recruiterIntake } from '@/lib/recruiterIntake';
+import { matchesSearch } from '@/lib/candidateIntake';
+import { useCapabilities } from '@/lib/capabilities';
 import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  getCandidates, findCandidateByEmail, createCandidate, submitCandidateToJob,
+  getCandidates,
   normalizeStatus, getRecruitingStage, getJobs,
 } from '@/utils/storage';
 import {
-  fetchPersons, fetchApplications, fetchJobs, syncCandidateToSupabase,
-  reconcilePipeline, isRlsDenied,
+  fetchPersons, fetchApplications, fetchJobs, isRlsDenied,
 } from '@/lib/pipeline';
 import { useAuth } from '@/context/AuthContext.jsx';
 import { useToasts } from '@/components/ui/ToastProvider.jsx';
@@ -30,7 +32,7 @@ const STATUS_COLORS = {
 // contact info (email/phone). Candidate records have ONLY name/email/phone/
 // resume_url/status — there are no skills, location, or availability
 // columns, so those can't be searched yet (backlog, noted on the page).
-// One row per PERSON (deduped by email); each row lists the orders the
+// Shared rows use person IDs (offline demo uses email); each row lists the orders the
 // person is on with the stage per order, and offers "Submit to order".
 
 function dedupePersons(rows) {
@@ -68,6 +70,7 @@ function demoApplications() {
 }
 
 export default function TalentSearch() {
+  const { hasCapability } = useCapabilities();
   const { session } = useAuth();
   const { addToast } = useToasts();
   const [query, setQuery] = useState('');
@@ -85,115 +88,67 @@ export default function TalentSearch() {
   const load = async () => {
     try {
       const [people, apps] = await Promise.all([fetchPersons(), fetchApplications()]);
-      setPersons(people.map((p) => ({
-        id: p.id,
-        name: p.name,
-        email: p.email || '',
-        phone: p.phone || '',
-        status: normalizeStatus(p.status),
-        demoCandidateId: (findCandidateByEmail(p.email) || {}).id || null,
+      const cached = getCandidates();
+      setPersons(people.map(p => ({
+        ...p, demoCandidateId: cached.find(r => r.supabasePersonId === p.id)?.id,
       })));
-      setApplications(apps.map((a) => ({
-        id: a.id,
-        email: a.email || '',
-        jobId: a.jobId,
-        jobTitle: a.jobTitle,
-        status: normalizeStatus(a.status),
-        legacyJobId: a.legacyJobId,
-        history: a.history || [],
-      })));
+      setApplications(apps);
       setUsingFallback(false);
     } catch (err) {
       if (isRlsDenied(err)) { setDenied(true); return; }
-      try {
-        await reconcilePipeline();
-        const [people, apps] = await Promise.all([fetchPersons(), fetchApplications()]);
-        setPersons(people.map((p) => ({
-          id: p.id, name: p.name, email: p.email || '', phone: p.phone || '',
-          status: normalizeStatus(p.status),
-          demoCandidateId: (findCandidateByEmail(p.email) || {}).id || null,
-        })));
-        setApplications(apps.map((a) => ({
-          id: a.id, email: a.email || '', jobId: a.jobId, jobTitle: a.jobTitle,
-          status: normalizeStatus(a.status), legacyJobId: a.legacyJobId,
-          history: a.history || [],
-        })));
-        setUsingFallback(false);
-      } catch (err2) {
-        if (isRlsDenied(err2)) { setDenied(true); return; }
-        setPersons(demoPersons());
-        setApplications(demoApplications());
-        setUsingFallback(true);
-      }
+      setPersons(demoPersons());
+      setApplications(demoApplications());
+      setUsingFallback(true);
     }
     try {
-      const data = await fetchJobs();
-      setJobs(data.filter((j) => (j.status || 'Open') === 'Open'));
-    } catch {
-      setJobs(getJobs().filter((j) => (j.status || 'Open') === 'Open'));
-    }
+      setJobs((await fetchJobs()).filter(j => j.status === 'Open'));
+    } catch { setJobs([]); }
   };
 
-  useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useEffect(() => { load(); }, []);
 
-  const handleSubmitToOrder = async (person) => {
-    const jobId = submitJobId[person.email];
-    if (!jobId) {
-      addToast({ type: 'error', message: 'Pick an order first.' });
+  const pending = React.useRef(new Set());
+  const submit = async (person, jobId) => {
+    if (!jobId || !person.id || !hasCapability('pipeline.manage')) {
+      addToast({ type: 'error', message: 'Select an open order and verify submission access.' });
       return;
     }
-    // Ensure a demo row exists for this person (create the record if the
-    // person only exists in the shared store), then submit to the order.
-    let demo = findCandidateByEmail(person.email);
-    if (!demo) {
-      const created = createCandidate({ name: person.name, email: person.email, phone: person.phone });
-      if (!created) {
-        addToast({ type: 'error', message: 'Could not find the local record for this candidate.' });
-        return;
-      }
-      demo = created.candidate;
+    const key = JSON.stringify([person.id, jobId]);
+    if (pending.current.has(key)) return;
+    pending.current.add(key);
+    try {
+      const result = await recruiterIntake(person, { jobId, selectedId: person.id, actor: userEmail || 'recruiter' });
+      addToast({ type: 'success', message: result.alreadySubmitted
+        ? 'Already on the order. Existing stage preserved.'
+        : person.name + ' added to the order as Applied.' });
+      await load();
+    } catch (err) {
+      addToast({ type: 'error', message: err?.intakeMessage || 'Save unconfirmed. Check the order and retry.' });
+    } finally {
+      pending.current.delete(key);
     }
-    const result = submitCandidateToJob(demo.id, jobId, userEmail || 'recruiter');
-    if (!result) {
-      addToast({ type: 'error', message: 'Could not submit the candidate. Please try again.' });
-      return;
-    }
-    if (result.alreadySubmitted) {
-      addToast({ message: `${person.name} is already on that order.`, kind: 'success' });
-      return;
-    }
-    await syncCandidateToSupabase(result.candidate);
-    const job = jobs.find((j) => String(j.id) === String(jobId));
-    addToast({ message: `${person.name} submitted to ${job?.title || 'the order'} as Applied.`, kind: 'success' });
-    await load();
   };
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     let items = persons;
-    if (q) {
-      items = items.filter((p) =>
-        (p.name || '').toLowerCase().includes(q)
-        || (p.email || '').toLowerCase().includes(q)
-        || (p.phone || '').toLowerCase().includes(q)
-      );
-    }
+    if (q) items = items.filter(p => matchesSearch(p, q));
+    const belongs = (a, p) => usingFallback
+      ? Boolean(p.email && (a.email || '').trim().toLowerCase() === p.email.trim().toLowerCase())
+      : a.candidateId === p.id;
     if (statusFilter !== 'All') {
       // Match the displayed stage too: a placed candidate shows Hired on
       // their order row alongside Active Assignment, so the Hired filter
       // must find them.
       items = items.filter((p) => {
         if (normalizeStatus(p.status) === statusFilter) return true;
-        const email = (p.email || '').trim().toLowerCase();
-        return applications.some((a) => (a.email || '').trim().toLowerCase() === email && getRecruitingStage(a) === statusFilter);
+
+        return applications.some((a) => belongs(a, p) && getRecruitingStage(a) === statusFilter);
       });
     }
     return items.map((p) => {
-      const email = (p.email || '').trim().toLowerCase();
-      const orders = applications.filter((a) => (a.email || '').trim().toLowerCase() === email);
+
+      const orders = applications.filter((a) => belongs(a, p));
       const latest = orders[0]; // applications arrive most-recent-first
       return {
         ...p,
@@ -201,7 +156,7 @@ export default function TalentSearch() {
         viewId: latest?.id || p.demoCandidateId || p.id,
       };
     });
-  }, [persons, applications, query, statusFilter]);
+  }, [persons, applications, query, statusFilter, usingFallback]);
 
   const columns = [
     { key: 'name', header: 'Candidate', render: (v, row) => (
@@ -234,12 +189,13 @@ export default function TalentSearch() {
         )
     )},
     { key: 'id', header: 'Submit to order', render: (_, row) => {
-      const alreadyOn = (targetJobId) => row.orders.some((o) => String(o.jobId) === String(targetJobId) || String(o.legacyJobId) === String(targetJobId));
+      if (usingFallback || !hasCapability("pipeline.manage")) return null;
+      const alreadyOn = (targetJobId) => targetJobId != null && row.orders.some((o) => String(o.jobId) === String(targetJobId) || String(o.legacyJobId) === String(targetJobId));
       return (
         <div className="flex gap-2 items-center">
           <select
-            value={submitJobId[row.email] || ''}
-            onChange={(e) => setSubmitJobId((prev) => ({ ...prev, [row.email]: e.target.value }))}
+            value={submitJobId[row.id] || ''}
+            onChange={(e) => setSubmitJobId((prev) => ({ ...prev, [row.id]: e.target.value }))}
             className="border rounded px-2 py-1 text-xs max-w-[180px]"
             aria-label={`Pick an order for ${row.name}`}
           >
@@ -251,7 +207,7 @@ export default function TalentSearch() {
             ))}
           </select>
           <button
-            onClick={() => handleSubmitToOrder(row)}
+            onClick={() => submit(row, submitJobId[row.id])}
             className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 rounded text-xs font-medium"
           >
             Submit
@@ -269,7 +225,7 @@ export default function TalentSearch() {
     <div className="p-4 max-w-6xl mx-auto">
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-xl font-semibold">Talent Search</h1>
-        <button
+        <button disabled={usingFallback || !hasCapability('candidates.quickadd')}
           onClick={() => setQuickAddOpen(true)}
           className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700"
         >
@@ -279,7 +235,7 @@ export default function TalentSearch() {
 
       {usingFallback && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">
-          Showing local demo data — the shared talent pool is unreachable right now. Changes here will sync when it comes back.
+          Showing local demo data — the shared talent pool is unreachable right now. Order submission is unavailable.
         </p>
       )}
 

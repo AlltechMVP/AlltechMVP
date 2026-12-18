@@ -1,9 +1,11 @@
+import { recruiterIntake } from '@/lib/recruiterIntake';
+import { matchesSearch } from '@/lib/candidateIntake';
 import React, { useState, useMemo, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   getCandidates, getJobById, normalizeStatus, resolveDemoJobId,
   getAllowedTransitions, getRecruitingStage, changeCandidateStatus, getCandidateById,
-  findCandidateByEmail, createCandidate, submitCandidateToJob, isEmployee,
+  isEmployee,
 } from '@/utils/storage';
 import {
   fetchJobs, fetchApplications, fetchPersons, syncCandidateToSupabase, reconcilePipeline, reconcileJobs, isRlsDenied,
@@ -67,18 +69,14 @@ export default function JobCandidates() {
 
   const userEmail = session?.user?.email || '';
 
+  const canSubmit = hasCapability('candidates.search') && hasCapability('pipeline.manage');
   const loadTalent = async () => {
     try {
       const people = await fetchPersons();
-      setTalent(people.map((p) => ({ name: p.name, email: p.email || '', phone: p.phone || '' })));
+      setTalent(people.map((p) => ({ id: p.id, name: p.name, email: p.email || '', phone: p.phone || '' })));
     } catch (err) {
       if (isRlsDenied(err)) { setDenied(true); return; }
-      const byEmail = new Map();
-      for (const c of getCandidates()) {
-        const email = (c.email || '').trim().toLowerCase();
-        if (email && !byEmail.has(email)) byEmail.set(email, { name: c.name, email: c.email, phone: c.phone || '' });
-      }
-      setTalent([...byEmail.values()]);
+      setTalent([]);
     }
   };
 
@@ -126,49 +124,35 @@ export default function JobCandidates() {
 
   useEffect(() => {
     load();
-    loadTalent();
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
 
-  const handleSubmitExisting = async (person) => {
-    // Ensure a demo row exists for this person (create the record if the
-    // person only exists in the shared store), then submit to this order.
-    let demo = findCandidateByEmail(person.email);
-    if (!demo) {
-      const created = createCandidate({ name: person.name, email: person.email, phone: person.phone });
-      if (!created) {
-        addToast({ type: 'error', message: 'Could not find the local record for this candidate.' });
-        return;
-      }
-      demo = created.candidate;
-    }
-    const result = submitCandidateToJob(demo.id, jobId, userEmail || 'recruiter');
-    if (!result) {
-      addToast({ type: 'error', message: 'Could not submit the candidate. Please try again.' });
+  useEffect(() => {
+    if (canSubmit) loadTalent();
+    else setTalent([]);
+  }, [canSubmit]);
+
+  const pending = React.useRef(new Set());
+  const submit = async (person, jobId) => {
+    if (!jobId || !person.id || !hasCapability('pipeline.manage')) {
+      addToast({ type: 'error', message: 'Select an open order and verify submission access.' });
       return;
     }
-    if (result.alreadySubmitted) {
-      // A re-submit after a failed sync lands here (the mirror already
-      // exists locally) — sync it again rather than assuming it shared.
-      const syncResult = await syncCandidateToSupabase(result.candidate);
-      if (syncResult === 'failed' || syncResult === 'skipped') {
-        addToast({ type: 'error', message: `${person.name} is submitted locally, but the shared save did not confirm — the order will not show this submission in other sessions yet. Try again.` });
-        return;
-      }
-      addToast({ message: `${person.name} is already on this order.`, kind: 'success' });
-      return;
+    const key = JSON.stringify([person.id, jobId]);
+    if (pending.current.has(key)) return;
+    pending.current.add(key);
+    try {
+      const result = await recruiterIntake(person, { jobId, selectedId: person.id, actor: userEmail || 'recruiter' });
+      addToast({ type: 'success', message: result.alreadySubmitted
+        ? 'Already on the order. Existing stage preserved.'
+        : person.name + ' added to the order as Applied.' });
+      await load();
+    } catch (err) {
+      addToast({ type: 'error', message: err?.intakeMessage || 'Save unconfirmed. Check the order and retry.' });
+    } finally {
+      pending.current.delete(key);
     }
-    const syncResult = await syncCandidateToSupabase(result.candidate);
-    if (syncResult === 'failed') {
-      addToast({ type: 'error', message: `${person.name} is submitted locally, but the shared save failed — the order will not show this submission in other sessions yet. Try again.` });
-      return;
-    }
-    if (syncResult === 'skipped') {
-      addToast({ type: 'error', message: `${person.name} is submitted locally. The submission will sync to the shared store once the order record syncs — try again then.` });
-      return;
-    }
-    await load();
-    addToast({ message: `${person.name} submitted to ${job?.title || 'this order'} as Applied.`, kind: 'success' });
   };
 
   const handleAction = async (applicationId, newStatus, note) => {
@@ -327,7 +311,7 @@ export default function JobCandidates() {
         >
           {FILTER_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
-        {hasCapability('candidates.quickadd') && (
+        {hasCapability('pipeline.manage') && hasCapability('candidates.quickadd') && (
           <button
             onClick={() => setQuickAddOpen(true)}
             className="ml-auto bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700"
@@ -337,7 +321,7 @@ export default function JobCandidates() {
         )}
       </div>
 
-      {/* Submit an existing candidate to this order */}
+      {hasCapability('candidates.search') && hasCapability('pipeline.manage') && (
       <div className="mb-6 border rounded-xl bg-white p-4">
         <h2 className="text-sm font-semibold text-gray-900 mb-1">Submit an existing candidate to this order</h2>
         <p className="text-xs text-gray-500 mb-3">Search the talent pool — submitting creates a recruiting record for this order only; the candidate&apos;s stage on other orders is untouched.</p>
@@ -350,25 +334,22 @@ export default function JobCandidates() {
         />
         {(() => {
           const q = talentQuery.trim().toLowerCase();
-          const onOrder = new Set(data.map((d) => (d.email || '').trim().toLowerCase()));
+          const onOrder = new Set(data.map(d => d.candidateId));
           const matches = talent
-            .filter((p) => !onOrder.has((p.email || '').trim().toLowerCase()))
-            .filter((p) => !q
-              || (p.name || '').toLowerCase().includes(q)
-              || (p.email || '').toLowerCase().includes(q)
-              || (p.phone || '').toLowerCase().includes(q));
+            .filter((p) => !onOrder.has(p.id))
+            .filter(p => matchesSearch(p, q));
           if (talent.length === 0) return <p className="text-sm text-gray-500">No candidates in the talent pool yet.</p>;
           if (matches.length === 0) return <p className="text-sm text-gray-500">{q ? 'No matching candidates outside this order.' : 'Everyone in the talent pool is already on this order.'}</p>;
           return (
             <ul className="divide-y divide-gray-100 max-h-64 overflow-y-auto">
               {matches.slice(0, 10).map((p) => (
-                <li key={p.email} className="py-2 flex items-center justify-between gap-4">
+                <li key={p.id} className="py-2 flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <span className="font-medium text-sm text-gray-900">{p.name}</span>
                     <span className="text-xs text-gray-500 ml-2">{p.email}{p.phone ? ` · ${p.phone}` : ''}</span>
                   </div>
                   <button
-                    onClick={() => handleSubmitExisting(p)}
+                    onClick={() => submit(p, jobId)}
                     className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 rounded text-xs font-medium shrink-0"
                   >
                     Submit to this order
@@ -378,7 +359,7 @@ export default function JobCandidates() {
             </ul>
           );
         })()}
-      </div>
+      </div>)}
 
       {rows.length === 0 ? (
         <Empty title="No candidates for this job" hint="Candidates submitted to this job will appear here." />

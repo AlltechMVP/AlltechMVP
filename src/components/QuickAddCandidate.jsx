@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  findCandidateByEmail, createCandidate, submitCandidateToJob,
-} from '@/utils/storage';
-import { syncCandidateToSupabase, syncPersonToSupabase } from '@/lib/pipeline';
+import { getCandidates } from '@/utils/storage';
+import { contactWarnings } from '@/lib/candidateIntake';
+import { recruiterIntake } from '@/lib/recruiterIntake';
 import { useAuth } from '@/context/AuthContext.jsx';
 import { useToasts } from '@/components/ui/ToastProvider.jsx';
 
@@ -22,64 +21,51 @@ export function QuickAddCandidateForm({ jobId, jobTitle, onCancel, onCreated }) 
   const [form, setForm] = useState({ name: '', email: '', phone: '' });
   const [error, setError] = useState('');
 
-  const update = (field, value) => setForm((prev) => ({ ...prev, [field]: value }));
+  const [review, setReview] = useState(null);
+  const [verified, setVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const request = useRef(null);
+  const lock = useRef(false);
+  const matches = useMemo(() => contactWarnings(getCandidates(), form), [form]);
+  const update = (field, value) => {
+    request.current = null;
+    setReview(null);
+    setVerified(false);
+    setError('');
+    setForm(prev => ({ ...prev, [field]: value }));
+  };
 
-  // Live duplicate flag: a person with this email already exists.
-  const duplicate = useMemo(() => {
-    const email = form.email.trim().toLowerCase();
-    if (!email) return null;
-    return findCandidateByEmail(email);
-  }, [form.email]);
-
-  const handleSave = async (e) => {
+  const handleSave = async e => {
     e.preventDefault();
-    if (!form.name.trim() || !form.email.trim()) {
-      setError('Name and email are required.');
-      return;
-    }
-    const created = createCandidate(form);
-    if (!created) {
-      setError('Could not create the candidate. Please try again.');
-      return;
-    }
-    let candidate = created.candidate;
-    let submitted = false;
-    if (jobId) {
-      const result = submitCandidateToJob(candidate.id, jobId, session?.user?.email || 'recruiter');
-      if (result) {
-        submitted = true;
-        candidate = result.candidate;
-        // Await the shared save and branch on it. A re-submit after a
-        // failed sync finds the existing mirror (alreadySubmitted) — sync
-        // it again rather than assuming it shared.
-        const syncResult = await syncCandidateToSupabase(candidate);
-        if (syncResult === 'failed') {
-          addToast({ message: `Could not save ${candidate.name} to the shared store — the submission is saved locally only. Your entries are still here; try again.`, kind: 'error' });
-          return;
-        }
-        if (syncResult === 'skipped') {
-          addToast({ message: `${candidate.name} is saved locally. The submission will sync to the shared store once the order record syncs — your entries are still here.`, kind: 'error' });
-          return;
-        }
-      }
-    } else {
-      // Talent-pool-only add: confirm the person record is shared before
-      // reporting success.
-      const personSync = await syncPersonToSupabase(candidate);
-      if (personSync === 'failed' || personSync === 'skipped') {
-        addToast({ message: `Could not save ${candidate.name} to the shared store — the record is saved locally only. Your entries are still here; try again.`, kind: 'error' });
+    if (lock.current || (review && !verified)) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      request.current ||= crypto.randomUUID();
+      const saved = await recruiterIntake(form, {
+        jobId, actor: session?.user?.email || 'recruiter',
+        requestId: request.current, confirmedId: review?.id,
+      });
+      if (saved.review) {
+        setReview(saved.review);
         return;
       }
+      const { candidate, alreadyExists, alreadySubmitted } = saved;
+      const message = alreadySubmitted ? 'Already on this order. Existing stage preserved.'
+        : jobId ? candidate.name + ' added to the order as Applied.'
+        : alreadyExists ? 'Existing profile selected.' : candidate.name + ' added to the talent pool.';
+      addToast({ message, type: 'success' });
+      if (onCreated) onCreated(candidate, { submitted: Boolean(jobId), alreadyExists, alreadySubmitted });
+      else navigate('/candidates/' + candidate.id);
+    } catch (err) {
+      setReview(null);
+      setVerified(false);
+      setError(err?.intakeMessage || 'Save unconfirmed. Check the shared record and retry.');
+    } finally {
+      lock.current = false;
+      setBusy(false);
     }
-    if (created.alreadyExists && !submitted) {
-      addToast({ message: `${candidate.name} already exists — reused the existing profile.`, kind: 'success' });
-    } else if (submitted) {
-      addToast({ message: `${candidate.name} added and submitted to ${jobTitle || 'the order'}.`, kind: 'success' });
-    } else {
-      addToast({ message: `${candidate.name} added to the talent pool.`, kind: 'success' });
-    }
-    if (onCreated) onCreated(candidate, { submitted, alreadyExists: created.alreadyExists });
-    else navigate(`/candidates/${candidate.id}`);
   };
 
   return (
@@ -92,7 +78,7 @@ export function QuickAddCandidateForm({ jobId, jobTitle, onCancel, onCreated }) 
 
       <div>
         <label className={labelCls}>Full name *</label>
-        <input
+        <input disabled={busy}
           type="text"
           value={form.name}
           onChange={(e) => update('name', e.target.value)}
@@ -104,7 +90,7 @@ export function QuickAddCandidateForm({ jobId, jobTitle, onCancel, onCreated }) 
 
       <div>
         <label className={labelCls}>Email *</label>
-        <input
+        <input disabled={busy}
           type="email"
           value={form.email}
           onChange={(e) => update('email', e.target.value)}
@@ -113,21 +99,20 @@ export function QuickAddCandidateForm({ jobId, jobTitle, onCancel, onCreated }) 
         />
       </div>
 
-      {duplicate && (
-        <div className="border border-amber-300 bg-amber-50 rounded-lg px-3 py-2 text-sm">
-          <p className="font-medium text-amber-800">Likely duplicate — this email already exists:</p>
-          <p className="mt-1">
-            <Link to={`/candidates/${duplicate.id}`} className="text-blue-700 hover:underline font-medium">
-              {duplicate.name} ({duplicate.email})
-            </Link>
-            <span className="text-amber-800"> — the existing profile will be reused instead of creating a duplicate.</span>
-          </p>
+      {matches.length > 0 && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
+          <p className="font-medium">Possible matches on this device</p>
+          {matches.slice(0, 4).map(row => (
+            <p key={row.id}>{row.reason} match · <Link className="text-blue-700 underline"
+              to={'/candidates/' + row.id}>{row.name}</Link></p>
+          ))}
+          <p>A shared phone number alone won’t combine profiles.</p>
         </div>
       )}
 
       <div>
         <label className={labelCls}>Phone (optional)</label>
-        <input
+        <input disabled={busy}
           type="tel"
           value={form.phone}
           onChange={(e) => update('phone', e.target.value)}
@@ -140,11 +125,19 @@ export function QuickAddCandidateForm({ jobId, jobTitle, onCancel, onCreated }) 
         Quick Add creates a candidate record only. Login access is provisioned separately by an admin.
       </p>
 
-      {error && <p className="text-red-600 text-sm">{error}</p>}
+      {review && <div role="status" className="rounded-lg bg-amber-50 p-3 text-sm">
+        <strong>Confirm the shared profile</strong>
+        <p>{review.name} · {review.email} · {review.phone || 'No phone on file'}</p>
+        <label className="mt-2 flex items-center gap-2">
+          <input type="checkbox" checked={verified} disabled={busy} onChange={e => setVerified(e.target.checked)} />
+          This is the right person. Keep the existing contact details.
+        </label>
+      </div>}
+      {error && <p role="alert" className="text-red-600 text-sm">{error}</p>}
 
       <div className="flex items-center gap-3 pt-2">
-        <button type="submit" className="bg-blue-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-blue-700">
-          {jobId ? 'Add & Submit to Order' : 'Add candidate'}
+        <button disabled={busy || Boolean(review && !verified)} type="submit" className="bg-blue-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-blue-700">
+          {busy ? 'Checking…' : review ? (jobId ? 'Use profile and add to order' : 'Use existing profile') : jobId ? 'Add to order' : 'Add candidate'}
         </button>
         {onCancel && (
           <button type="button" onClick={onCancel} className="border px-5 py-2 rounded-lg text-sm font-medium hover:bg-gray-50">
