@@ -1,0 +1,143 @@
+// Browser-only review client. No imports of a network client or remote credentials.
+import { seedIfMissing, getCandidates, getJobs, getClients, getAssignments, getTimesheets } from '../utils/storage';
+const key = 'alltech_stage_v1';
+const tenant = 'review';
+const now = () => new Date().toISOString();
+const days = ['mon','tue','wed','thu','fri','sat','sun'];
+const account = sessionStorage.getItem('review-role') === 'client' ? 'client' : 'admin';
+const user = {id:'review-'+account, email:account+'@example.test',role:account,tenant_id:tenant,
+  client_id:account==='client'?2:null,is_client_approver:account==='client'};
+const result = data => ({data,error:null});
+const fail = (message,code='REVIEW') => ({data:null,error:{message,code}});
+const unsupported = async () => fail('Unavailable in browser review');
+const makeProfile = id => ({candidate_id:id,tenant_id:tenant,skills:[],work_area:'',shifts:[],available_from:null,version:0});
+function seed() {
+  seedIfMissing();
+  const map = (rows,fields) => rows.map((x,i)=>({id:i+1,legacy_id:x.id,tenant_id:tenant,...fields(x)}));
+  const ref = (rows,id) => rows.find(r=>r.legacy_id===id)?.id;
+  const clients=map(getClients(),x=>({name:x.name,industry:x.industry,location:x.location,status:x.status}));
+  const jobs=map(getJobs(),x=>({title:x.title,status:x.status,location:x.location,rate:x.rate,pay_rate:x.payRate,
+    openings:x.openings,client_id:ref(clients,x.clientId),requirements:x.requirements || (x.title==='QA Analyst'?'SQL, Excel and quality control':'')}));
+  const candidates=map(getCandidates(),x=>({id:crypto.randomUUID(),name:x.name,email:x.email,phone:x.phone,status:x.status}));
+  const applications=map(getCandidates().filter(x=>x.submittedJobId),x=>({candidate_id:ref(candidates,x.id),
+    job_id:ref(jobs,x.submittedJobId),status:x.status,history:x.statusHistory,updated_at:x.lastActionAt||'2026-01-01T00:00:00Z'}));
+  const assignments=map(getAssignments(),x=>({candidate_id:ref(candidates,x.candidateId),job_id:ref(jobs,x.jobId),
+    status:x.status,start_date:x.startDate,end_date:x.endDate,bill_rate:x.billRate,pay_rate:x.payRate,updated_at:x.updatedAt}));
+  const timesheets=map(getTimesheets(),x=>{
+    const a=assignments.find(a=>a.legacy_id===x.assignmentId);
+    return {assignment_id:a?.id,candidate_id:a?.candidate_id,status:x.status,week_ending:x.weekEnding,
+      client_approval_status:x.clientApprovalStatus,payroll_status:x.payrollStatus,invoice_id:null,updated_at:x.updatedAt,
+      ...Object.fromEntries(days.map((d,i)=>['hours_'+d,x.entries?.[i]?.hours||0]))};
+  });
+  const candidate_matching_profiles=candidates.map((c,i)=>({...makeProfile(c.id),
+    ...(i===0?{skills:['SQL','Excel'],work_area:'Chicago, IL',shifts:['Day'],available_from:'2027-01-04'}:{})}));
+  return {clients,jobs,candidates,applications,assignments,timesheets,candidate_matching_profiles,
+    invoices:[],payments:[],contacts:[],activities:[],follow_ups:[],timecards:[],onboarding_tasks:[],onboarding_task_defs:[],kb_articles:[]};
+}
+function read() {
+  const raw=localStorage.getItem(key);
+  if(raw) return JSON.parse(raw);
+  const db=seed();
+  persist(db);
+  return db;
+}
+function persist(db){ localStorage.setItem(key,JSON.stringify(db)); }
+function expand(db,row){
+  if(!row) return null;
+  const out={...row};
+  for(const name of ['client','job','candidate','assignment','invoice','contact']){
+    const id=row[name+'_id'];
+    if(id!=null) out[name+'s']=expand(db,db[name+'s'].find(x=>x.id===id));
+  }
+  return out;
+}
+const same=(a,b)=>a===b || (a!=null && b!=null && String(a)===String(b));
+function from(table){
+  const filters=[];
+  let limit=Infinity,sort,action='read',values,options;
+  const where=fn=>{filters.push(fn);return q;};
+  const q={
+    select(){return q;}, limit(n){limit=n;return q;},
+    order(k,opt){sort=(a,b)=>(opt?.ascending===false?-1:1)*String(a[k]).localeCompare(String(b[k]));return q;},
+    eq:(k,v)=>where(r=>same(r[k],v)), neq:(k,v)=>where(r=>!same(r[k],v)),
+    is:(k,v)=>where(r=>(r[k]??null)===v), not:(k,op,v)=>where(r=>op==='is'&&(r[k]??null)!==v),
+    gte:(k,v)=>where(r=>r[k]>=v), in:(k,list)=>where(r=>list.some(v=>same(r[k],v))),
+    ilike:(k,v)=>where(r=>String(r[k]).toLowerCase()===v.replaceAll('\\','').toLowerCase()),
+    insert(v){action='insert';values=v;return q;},update(v){action='update';values=v;return q;},
+    delete(){action='delete';return q;},upsert(v,o){action='upsert';values=v;options=o;return q;},
+    then(ok,bad){return run().then(ok,bad);},single(){return run('one');},maybeSingle(){return run('maybe');},
+  };
+  async function run(mode){
+    const db=read();
+    if(table==='role_capabilities') return fail('Use built-in defaults','PGRST205');
+    if(action!=='read' && (account!=='admin'||table==='profiles')) return fail('Read only');
+    const rows=table==='profiles'?[user]:db[table];
+    if(!Array.isArray(rows)) return fail('Table not simulated');
+    let found=rows.filter(r=>filters.every(f=>f(r)));
+    if(sort) found.sort(sort);
+    found=found.slice(0,limit);
+    if(action==='insert'||action==='upsert'){
+      found=[];
+      for(const data of [].concat(values)){
+        const unique=table==='candidates'?['email']:table==='applications'?['candidate_id','job_id']:
+          options?.onConflict?.split(',') || (data.legacy_id?['legacy_id']:['id']);
+        const prev=rows.find(r=>unique.every(k=>data[k]!=null&&same(r[k],data[k])));
+        if(prev && action==='insert') return fail('Duplicate','23505');
+        const row=prev||{id:Math.max(0,...rows.map(r=>Number(r.id)||0))+1,tenant_id:tenant,created_at:now()};
+        if(!prev||!options?.ignoreDuplicates) Object.assign(row,data);
+        if(!prev) rows.push(row);
+        if(!prev&&table==='candidates') db.candidate_matching_profiles.push(makeProfile(row.id));
+        found.push(row);
+      }
+    } else if(action==='update') {
+      for(const r of found){
+        Object.assign(r,values);
+        if(table==='candidate_matching_profiles'){r.version++;r.updated_at=now();}
+      }
+    } else if(action==='delete') db[table]=rows.filter(r=>!found.includes(r));
+    if(mode&&(found.length>1||(mode==='one'&&!found.length))) return fail('Expected one row','PGRST116');
+    if(action!=='read') persist(db);
+    const data=found.map(r=>expand(db,r));
+    return result(mode?data[0]||null:data);
+  }
+  return q;
+}
+async function rpc(name,args={}){
+  const db=read();
+  if(account==='client'){
+    const assigned=db.timesheets.filter(t=>expand(db,t).assignments?.jobs?.client_id===user.client_id);
+    if(name==='client_time_queue') return result(assigned.map(t=>({
+      id:String(t.id),version:t.updated_at,candidateName:expand(db,t).candidates?.name,
+      jobTitle:expand(db,t).assignments.jobs.title,weekEnding:t.week_ending,
+      totalHours:days.reduce((s,d)=>s+t['hours_'+d],0),clientStatus:t.client_approval_status,
+      clientDecidedAt:t.client_decided_at,clientDecisionNote:t.approver_note,_sortDate:t.updated_at
+    })));
+    if(name==='decide_client_time'){
+      const t=assigned.find(r=>same(r.id,args.sheet)&&r.updated_at===args.seen&&r.client_approval_status==='Submitted');
+      if(!t || !['Approved','Rejected'].includes(args.decision)) return fail('Refresh the queue');
+      Object.assign(t,{status:args.decision,client_approval_status:args.decision,approver_note:args.note,
+        client_decided_at:now(),updated_at:now()});
+      persist(db);
+      return result(String(t.id));
+    }
+  }
+  if(account==='admin'&&name==='save_paid_draft'){
+    const d=args.p_draft;
+    const previous=db.invoices.find(i=>i.legacy_id===d.legacy_id);
+    if(previous) return JSON.stringify(previous.line_items)===JSON.stringify(d.line_items)?result(previous.id):fail('Conflict');
+    const sheets=d.line_items.map(l=>db.timesheets.find(t=>same(t.legacy_id,l.timesheetId)));
+    if(!sheets.length||new Set(sheets).size!==sheets.length||sheets.some(t=>!t||t.invoice_id||t.payroll_status!=='Paid'||t.status!=='Approved')) return fail('Refresh payroll');
+    const id=Math.max(0,...db.invoices.map(i=>i.id))+1;
+    db.invoices.push({...d,id});
+    for(const t of sheets)t.invoice_id=id;
+    persist(db);
+    return result(id);
+  }
+  return unsupported();
+}
+export const supabase={from,rpc,auth:{
+  getSession:async()=>result({session:{user}}),getUser:async()=>result({user}),
+  onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}}),
+  signOut:async()=>{sessionStorage.removeItem('review-role');location.reload();return result(null);},
+  signInWithPassword:unsupported,updateUser:unsupported,resetPasswordForEmail:unsupported,
+}};

@@ -1,0 +1,19 @@
+# Alltech review environment
+
+Based on Phase 2 through 4B, revision 04907b3. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
+
+## How to review
+
+1. Open Talent Search as the simulated staff user. Select QA Analyst and choose SQL. Compare the listed skill with rows that need verification.
+2. Open Review profile. Use synthetic text only. Add a skill and save. Reload in the same browser and verify it appears.
+3. Use Quick Add with a unique synthetic email at example.test. Submit the person to one open order. Try adding the same person again and check that the existing profile requires confirmation.
+4. Use Review as client to see the separate client queue. Approve a sample timecard. Return to staff. View As in the staff header changes navigation only.
+5. Review payroll from the banner. Use the backoffice persona for finalization.
+
+## Limits and isolation
+
+App records are synthetic and browser-local. Use a fresh browser profile or private window for a clean review. No actual authentication, authorization, shared persistence, messages, payroll execution, or database concurrency is provided. The simulated query layer covers selected workflows only. Do not enter credentials or personal data. The browser policy blocks external API connections. Existing database scripts are never run by this build.
+
+## Next update
+
+Keep the review overlay separate from product changes. Compare future candidate revisions against the reviewed base, reapply this overlay, inspect changes for new network clients and dependencies, and run the build and browser checks before advancing staging-review. Verify main and demo did not move. Retain the last passing preview as a rollback point. For shared QA, provision a dedicated database with its own synthetic users, validate environment bindings and policies, and replay multi-account tests first.

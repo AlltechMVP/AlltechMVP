@@ -100,7 +100,7 @@ export default function TopNav() {
         </div>
       </div>
       <QuickAdd open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
-      <QuickAddCandidate open={quickAddCandidateOpen} onClose={() => setQuickAddCandidateOpen(false)} />
+      <QuickAddCandidate onCreated={() => window.dispatchEvent(new Event('alltech:review-candidate'))} open={quickAddCandidateOpen} onClose={() => setQuickAddCandidateOpen(false)} />
       <AssistantPanel open={assistantOpen} onClose={() => setAssistantOpen(false)} />
     </header>
   );

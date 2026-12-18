@@ -1,15 +1,17 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, HashRouter } from 'react-router-dom';
 import App from './App.jsx';
 import './index.css';
 import { AuthProvider } from '@/context/AuthContext.jsx';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary.jsx';
 import { ToastProvider } from '@/components/ui/ToastProvider.jsx';
 
+const ReviewRouter = location.protocol === 'file:' ? HashRouter : BrowserRouter;
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <BrowserRouter>
+    <ReviewRouter>
       <AuthProvider>
         <ErrorBoundary>
           <ToastProvider>
@@ -17,6 +19,6 @@ ReactDOM.createRoot(document.getElementById('root')).render(
           </ToastProvider>
         </ErrorBoundary>
       </AuthProvider>
-    </BrowserRouter>
+    </ReviewRouter>
   </React.StrictMode>
 );

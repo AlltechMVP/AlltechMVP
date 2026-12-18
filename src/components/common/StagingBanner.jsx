@@ -1,14 +1,30 @@
 import React from 'react';
-import { appEnv, isStagingLike } from '@/config/flags.js';
+import { Link } from 'react-router-dom';
 
 export default function StagingBanner() {
-  if (!isStagingLike()) return null;
-  return (
-    <div className="w-full bg-yellow-100 text-yellow-900 border-b border-yellow-300 print:hidden">
-      <div className="mx-auto max-w-7xl px-4 py-1 text-xs font-medium flex items-center gap-2">
-        <span>⚠️</span>
-        <span>This is a {appEnv} environment. Data may be test-only.</span>
-      </div>
+  const client = sessionStorage.getItem('review-role') === 'client';
+  function change() {
+    sessionStorage.setItem('review-role', client ? 'admin' : 'client');
+    localStorage.removeItem('alltech_role_override');
+    localStorage.removeItem('alltech_role_override_for');
+    const route = client ? '/candidates/search' : '/client/timecards';
+    if (location.protocol === 'file:') {
+      location.hash = route;
+      location.reload();
+    } else window.location.assign(route);
+  }
+  return <section className="bg-slate-900 text-white print:hidden">
+    <div className="mx-auto max-w-7xl px-4 py-3 flex flex-wrap items-center gap-4 text-sm">
+      <strong className="text-teal-200">Alltech · Review 4B</strong>
+      <span className="text-slate-200">Synthetic data only · Saved in this browser · Simulated roles</span>
+      {!client && <>
+        <Link className="underline" to="/candidates/search">Talent Search</Link>
+        <Link className="underline" to="/jobs">Orders</Link>
+        <Link className="underline" to="/payroll-queue">Payroll</Link>
+      </>}
+      <button className="bg-white text-slate-900 px-3 py-1 rounded ml-auto" onClick={change}>
+        {client ? 'Return to staff' : 'Review as client'}
+      </button>
     </div>
-  );
+  </section>;
 }

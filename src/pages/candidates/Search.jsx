@@ -150,7 +150,12 @@ function SearchSession() {
     } catch { setJobs([]); }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    const refresh = () => { load(); reload(n => n + 1); };
+    window.addEventListener('alltech:review-candidate', refresh);
+    return () => window.removeEventListener('alltech:review-candidate', refresh);
+  }, []);
 
   const pending = React.useRef(new Set());
   const submit = async (person, jobId) => {
@@ -348,7 +353,7 @@ function SearchSession() {
       <QuickAddCandidate
         open={quickAddOpen}
         onClose={() => setQuickAddOpen(false)}
-        onCreated={() => load()}
+        onCreated={() => { load(); reload(n => n + 1); }}
       />
     </div>
   );

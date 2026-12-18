@@ -68,16 +68,16 @@ export default function AppRoutes() {
     <Suspense fallback={<div className="p-4"><Loader label="Loading page…" /></div>}>
       <Routes>
         {/* Public routes without layout */}
-        <Route path="login" element={<Login />} />
-        <Route path="signup" element={<Signup />} />
-        <Route path="forgot-password" element={<ForgotPassword />} />
-        <Route path="reset-password" element={<ResetPassword />} />
+        <Route path="login" element={<Navigate to="/" replace />} />
+        <Route path="signup" element={<Navigate to="/" replace />} />
+        <Route path="forgot-password" element={<Navigate to="/" replace />} />
+        <Route path="reset-password" element={<Navigate to="/" replace />} />
         <Route path="logout" element={<Logout />} />
 
         {/* All app routes with layout */}
         <Route element={<Layout />}>
           {/* Index redirects to dashboard */}
-          <Route index element={<div className="p-4">Welcome to Alltech</div>} />
+          <Route index element={<Navigate to="/candidates/search" replace />} />
 
           {/* Recruiter routes */}
           <Route

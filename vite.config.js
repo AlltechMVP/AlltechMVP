@@ -3,9 +3,19 @@ import react from '@vitejs/plugin-react';
 import { visualizer } from 'rollup-plugin-visualizer';
 import path from 'path';
 
-const enableSourcemap = process.env.VITE_ENABLE_SOURCEMAPS === 'true';
+// This branch is a review artifact. Never promote it to a shared environment.
+if (process.env.VERCEL_ENV === 'production' ||
+    (process.env.VERCEL_GIT_COMMIT_REF && process.env.VERCEL_GIT_COMMIT_REF !== 'staging-review')) {
+  throw new Error('Review builds are restricted to staging-review previews.');
+}
+const enableSourcemap = false;
 
 export default defineConfig({
+  envPrefix: 'ALLTECH_REVIEW_PUBLIC_',
+  define: {
+    'import.meta.env.VITE_DEMO_MODE': JSON.stringify('true'),
+    'import.meta.env.VITE_APP_ENV': JSON.stringify('staging'),
+  },
   plugins: [
     react(),
     visualizer({
