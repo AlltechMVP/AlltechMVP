@@ -1,18 +1,18 @@
+import ApplicationActions from '@/components/ApplicationActions.jsx';
 import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
   getCandidates, getJobById, normalizeStatus, resolveDemoJobId,
-  getAllowedTransitions, getRecruitingStage, changeCandidateStatus,
-  setAssignmentPrefill, getCandidateById, isEmployee,
+  getRecruitingStage,
+  isEmployee,
 } from '@/utils/storage';
 import {
-  fetchApplications, reconcilePipeline, reconcileJobs, syncCandidateToSupabase, isRlsDenied,
+  fetchApplications, isRlsDenied,
 } from '@/lib/pipeline';
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied, Loader } from '@/components/ui';
-import { useToasts } from '@/components/ui/ToastProvider.jsx';
 import { useCapabilities } from '@/lib/capabilities';
-import { useNavigate } from 'react-router-dom';
+
 import QuickAddCandidate from '@/components/QuickAddCandidate.jsx';
 
 const FILTER_OPTIONS = ['All', 'Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Rejected', 'Active Assignment', 'Assignment Ended'];
@@ -29,19 +29,6 @@ const STATUS_COLORS = {
   'Assignment Ended': 'bg-orange-100 text-orange-800',
 };
 
-const ACTION_LABELS = {
-  'Reviewed': { label: 'Mark Reviewed', cls: 'bg-blue-600 hover:bg-blue-700' },
-  'Submitted': { label: 'Submit to Client', cls: 'bg-indigo-600 hover:bg-indigo-700' },
-  'Interview': { label: 'Schedule Interview', cls: 'bg-purple-600 hover:bg-purple-700' },
-  'Hired': { label: 'Mark Hired', cls: 'bg-emerald-600 hover:bg-emerald-700' },
-  'Rejected': { label: 'Reject', cls: 'bg-red-600 hover:bg-red-700' },
-};
-
-// Slice 1 (thin): the pipeline reads Supabase (shared across sessions) with
-// a demo-store fallback when Supabase is unreachable. Writes still go to the
-// demo store as today, then sync to Supabase (best-effort). Each row carries
-// demoCandidateId so actions keep working on the demo row; the assignment
-// prefill uses demo ids because the assignment form still reads demo store.
 function attachDemoTwins(apps) {
   const demoRows = getCandidates();
   return apps.map((a) => {
@@ -98,12 +85,6 @@ export default function CandidatesList() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
-  // Batch 5 (F12): rejection reason is collected inline, not via the
-  // native dialog. (The optimistic status update below already
-  // exists on this page — the reload-then-toast revert was fixed here in
-  // the flash-fixes batch.)
-  const [rejectTarget, setRejectTarget] = useState(null);
-  const [rejectNote, setRejectNote] = useState('');
   const [data, setData] = useState([]);
   const [decisions, setDecisions] = useState([]);
   // The list loads async — show a loader on mount instead of flashing
@@ -114,8 +95,8 @@ export default function CandidatesList() {
   // Slice 7: an RLS denial is not an outage — show the denied state and
   // never fall back to the unscoped demo store.
   const [denied, setDenied] = useState(false);
-  const { addToast } = useToasts();
-  const navigate = useNavigate();
+
+
   // Slice 7: Quick Add Candidate (candidates.quickadd) and Create Assignment
   // (assignments.manage) are capability actions. This route is auth-only,
   // so the buttons are hidden from users who lack the capability.
@@ -128,113 +109,29 @@ export default function CandidatesList() {
     _sortDate: a.lastActionAt || a.createdAt || '',
   }));
 
-  const loadFromSupabase = async () => {
-    // Render fast from Supabase, then reconcile in the background (pushes
-    // this browser's demo rows up, creates missing twins) and refresh.
-    const apps = await fetchApplications();
-    const rows = toRows(apps);
-    setData(rows);
-    setDecisions(deriveDecisions(rows));
-    // Twin Supabase jobs into the demo store too: fallback rows (and the
-    // per-order fallback filter) resolve job titles through the demo job
-    // list, and a job created in another session has no demo row until
-    // this runs. Best-effort — a jobs failure must not break the pipeline.
-    Promise.all([
-      reconcilePipeline(),
-      reconcileJobs().catch(() => null),
-    ])
-      .then(([fresh]) => {
-        const next = toRows(fresh);
-        setData(next);
-        setDecisions(deriveDecisions(next));
-      })
-      .catch(() => {});
+  const request = React.useRef(0);
+  const load = async () => {
+    const ticket = ++request.current;
+    try {
+      const apps = await fetchApplications();
+      if (ticket !== request.current) return;
+      const rows = toRows(apps);
+      setData(rows);
+      setDecisions(deriveDecisions(rows));
+      setUsingFallback(false);
+    } catch (err) {
+      if (ticket !== request.current) return;
+      if (isRlsDenied(err)) { setDenied(true); return; }
+      const rows = getCandidates().map(mapDemoRow);
+      setData(rows);
+      setDecisions(deriveDecisions(rows));
+      setUsingFallback(true);
+    } finally { if (ticket === request.current) setLoading(false); }
   };
-
-  const loadFromDemo = () => {
-    const rows = getCandidates().map(mapDemoRow);
-    setData(rows);
-    setDecisions(deriveDecisions(rows));
-  };
-
   useEffect(() => {
-    let mounted = true;
-    (async () => {
-      try {
-      try {
-        await loadFromSupabase();
-        if (mounted) setUsingFallback(false);
-      } catch (err) {
-        if (isRlsDenied(err)) { if (mounted) setDenied(true); return; }
-        // The shared fetch failed: try the reconcile (it re-syncs and
-        // re-fetches) before falling back to local demo data.
-        try {
-          const apps = await reconcilePipeline();
-          if (!mounted) return;
-          const rows = toRows(apps);
-          setData(rows);
-          setDecisions(deriveDecisions(rows));
-          setUsingFallback(false);
-        } catch (err2) {
-          if (isRlsDenied(err2)) { if (mounted) setDenied(true); return; }
-          if (mounted) { loadFromDemo(); setUsingFallback(true); }
-        }
-      }
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    })();
-    return () => { mounted = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    load();
+    return () => { request.current++; };
   }, []);
-
-  const handleCreateAssignment = (demoCandidateId, legacyJobId) => {
-    setAssignmentPrefill(demoCandidateId, legacyJobId);
-    navigate('/assignments/new');
-  };
-
-  const handleAction = async (applicationId, newStatus, note) => {
-    const row = data.find((r) => String(r.id) === String(applicationId));
-    const demoId = row?.demoCandidateId;
-    if (!demoId) {
-      addToast({ type: 'error', message: 'Could not find the local record for this application.' });
-      return;
-    }
-    const result = changeCandidateStatus(demoId, newStatus, { note });
-    if (result) {
-      // Show the new status in this row right away: the shared-store
-      // reload below round-trips through Supabase and can return the
-      // pre-change row on its first pass, so the text would otherwise
-      // lag one render behind the toast. The reload still runs and
-      // confirms (or corrects) the row from the server.
-      setData((prev) => prev.map((r) => (String(r.id) === String(applicationId)
-        ? { ...r, status: normalizeStatus(result) }
-        : r)));
-      const updated = getCandidateById(demoId);
-      if (updated) await syncCandidateToSupabase(updated);
-      try {
-        const apps = await fetchApplications();
-        const rows = toRows(apps);
-        setData(rows);
-        setDecisions(deriveDecisions(rows));
-        setUsingFallback(false);
-      } catch (err) {
-        if (isRlsDenied(err)) { setDenied(true); return; }
-        loadFromDemo();
-        setUsingFallback(true);
-      }
-      addToast({ type: 'success', message: `Candidate status updated to "${result}".` });
-    } else {
-      addToast({ type: 'error', message: 'Status transition not allowed.' });
-    }
-  };
-
-  const confirmReject = (applicationId) => {
-    const note = rejectNote;
-    setRejectTarget(null);
-    setRejectNote('');
-    handleAction(applicationId, 'Rejected', note);
-  };
 
   const rows = useMemo(() => {
     let items = data;
@@ -249,11 +146,14 @@ export default function CandidatesList() {
       items = items.filter((c) =>
         (c.name || '').toLowerCase().includes(q)
         || (c.email || '').toLowerCase().includes(q)
+        || (c.job || '').toLowerCase().includes(q)
+        || (c.rejectedReason || '').toLowerCase().includes(q)
       );
     }
     return items.map(c => {
       const status = normalizeStatus(c.status);
       return {
+        ...c,
         id: c.id,
         name: c.name,
         email: c.email || '-',
@@ -262,7 +162,6 @@ export default function CandidatesList() {
         recruitingStage: getRecruitingStage(c),
         lastAction: c.lastAction || '-',
         _sortDate: c._sortDate || '',
-        allowed: getAllowedTransitions(status),
         demoCandidateId: c.demoCandidateId,
       };
     }).sort((a, b) => (b._sortDate || '').localeCompare(a._sortDate || ''));
@@ -289,57 +188,8 @@ export default function CandidatesList() {
       );
     }},
     { key: 'lastAction', header: 'Last Action' },
-    { key: 'id', header: 'Actions', render: (_, row) => {
-      if (row.allowed.length === 0) {
-        return <span className="text-xs text-gray-400 italic">No actions available</span>;
-      }
-      return (
-        <div className="flex flex-col gap-1">
-          <div className="flex gap-1 flex-wrap">
-            {row.allowed.map(s => {
-              const isReopen = s === 'Reviewed' && row.status === 'Rejected';
-              const a = isReopen
-                ? { label: 'Reopen', cls: 'bg-yellow-500 hover:bg-yellow-600' }
-                : ACTION_LABELS[s];
-              if (!a) return null;
-              return (
-                <button
-                  key={s}
-                  onClick={() => (s === 'Rejected' ? setRejectTarget(row.id) : handleAction(row.id, s))}
-                  className={`text-white px-2 py-1 rounded text-xs font-medium ${a.cls}`}
-                >
-                  {a.label}
-                </button>
-              );
-            })}
-          </div>
-          {rejectTarget === row.id && (
-            <div className="bg-red-50 border border-red-200 rounded p-2 space-y-1">
-              <input
-                value={rejectNote}
-                onChange={e => setRejectNote(e.target.value)}
-                className="w-full border rounded px-2 py-1 text-xs"
-                placeholder="Rejection reason"
-              />
-              <div className="flex gap-1">
-                <button
-                  onClick={() => confirmReject(row.id)}
-                  className="bg-red-600 text-white px-2 py-1 rounded text-xs font-medium"
-                >
-                  Confirm
-                </button>
-                <button
-                  onClick={() => { setRejectTarget(null); setRejectNote(''); }}
-                  className="border px-2 py-1 rounded text-xs"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      );
-    }},
+    { key: 'id', header: 'Actions', render: (_, row) =>
+      <ApplicationActions key={row.id} row={row} refresh={load} /> },
   ];
 
   if (denied) {
@@ -380,23 +230,7 @@ export default function CandidatesList() {
                   </div>
                 </div>
                 <div className="flex gap-2 shrink-0">
-                  {d.decision === 'Approved' ? (
-                    hasCapability('assignments.manage') && (
-                      <button
-                        onClick={() => handleCreateAssignment(d.demoCandidateId, d.jobId)}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded text-xs font-medium"
-                      >
-                        Create Assignment
-                      </button>
-                    )
-                  ) : (
-                    <Link
-                      to={`/candidates/${d.applicationId}`}
-                      className="bg-gray-600 hover:bg-gray-700 text-white px-3 py-1.5 rounded text-xs font-medium"
-                    >
-                      View Candidate
-                    </Link>
-                  )}
+                  <Link className="text-blue-700 underline" to={`/candidates/${d.applicationId}`}>Review application</Link>
                 </div>
               </div>
             ))}
@@ -407,7 +241,7 @@ export default function CandidatesList() {
       <div className="flex items-center gap-3 mb-4">
         <input
           type="text"
-          placeholder="Search by name or email"
+          placeholder="Name, email, order or rejection reason"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           className="border rounded px-3 py-1.5 text-sm w-72"
@@ -443,7 +277,7 @@ export default function CandidatesList() {
         onClose={() => setQuickAddOpen(false)}
         onCreated={() => {
           // Reload the pipeline so the new record shows up.
-          loadFromSupabase().catch(() => loadFromDemo());
+          load();
         }}
       />
     </div>

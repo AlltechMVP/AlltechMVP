@@ -1,6 +1,6 @@
 # Alltech review environment
 
-Based on Phase 2 through 4B, revision 04907b3. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
+Based on Phase 2 through 4C, revision 0db613e. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
 
 ## How to review
 
@@ -17,3 +17,7 @@ App records are synthetic and browser-local. Use a fresh browser profile or priv
 ## Next update
 
 Keep the review overlay separate from product changes. Compare future candidate revisions against the reviewed base, reapply this overlay, inspect changes for new network clients and dependencies, and run the build and browser checks before advancing staging-review. Verify main and demo did not move. Retain the last passing preview as a rollback point. For shared QA, provision a dedicated database with its own synthetic users, validate environment bindings and policies, and replay multi-account tests first.
+
+## 4C recruiting review
+
+Open Candidate Pipeline, find James Wilson on QA Analyst, then submit to the client. Schedule an interview and a later recruiter follow-up. Refresh and reschedule, mark hired and create the assignment. Verify the candidate history and the Assignments list. This simulation sends no messages or invitations and the review client is not a multi-user permission test.

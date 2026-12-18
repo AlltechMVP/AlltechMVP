@@ -1,12 +1,12 @@
+import ApplicationActions from '@/components/ApplicationActions.jsx';
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   getCandidates, getCandidateById, getJobById,
-  normalizeStatus, getAllowedTransitions, getRecruitingStage, changeCandidateStatus,
+  normalizeStatus, getAllowedTransitions, getRecruitingStage,
   isEmployee,
 } from '@/utils/storage';
-import { fetchApplication, fetchOnboardingTasks, syncCandidateToSupabase, isRlsDenied } from '@/lib/pipeline';
-import { useToasts } from '@/components/ui/ToastProvider.jsx';
+import { fetchApplication, fetchOnboardingTasks, isRlsDenied } from '@/lib/pipeline';
 import { AccessDenied, Loader } from '@/components/ui';
 
 const STATUS_COLORS = {
@@ -21,16 +21,6 @@ const STATUS_COLORS = {
   'Assignment Ended': 'bg-orange-100 text-orange-800',
 };
 
-const ACTION_CONFIG = {
-  'Reviewed': { label: 'Mark Reviewed', cls: 'bg-blue-600 hover:bg-blue-700', desc: 'Move candidate to Reviewed stage' },
-  'Submitted': { label: 'Submit to Client', cls: 'bg-indigo-600 hover:bg-indigo-700', desc: 'Submit candidate to client for review' },
-  'Interview': { label: 'Schedule Interview', cls: 'bg-purple-600 hover:bg-purple-700', desc: 'Schedule candidate for interview' },
-  'Hired': { label: 'Mark Hired', cls: 'bg-emerald-600 hover:bg-emerald-700', desc: 'Mark candidate as hired' },
-  'Rejected': { label: 'Reject', cls: 'bg-red-600 hover:bg-red-700', desc: 'Reject this candidate' },
-};
-
-// Slice 1 (thin): detail reads the Supabase application (shared) with a
-// demo-store fallback. Writes still go to the demo row, then sync.
 function attachDemoTwin(app) {
   const demoRows = getCandidates();
   const twin = demoRows.find((d) => String(d.supabaseApplicationId) === String(app.id))
@@ -58,7 +48,7 @@ function mapDemoCandidate(c) {
 export default function CandidateDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { addToast } = useToasts();
+
   const [candidate, setCandidate] = useState(null);
   const [usingFallback, setUsingFallback] = useState(false);
   // Slice 3: the person's onboarding progress (null until rows exist).
@@ -69,11 +59,6 @@ export default function CandidateDetail() {
   // The detail loads async — show a loader first instead of flashing
   // "Candidate not found." before the first rows arrive.
   const [loading, setLoading] = useState(true);
-  // Batch 5 (F12): rejection reason is collected inline, not via the
-  // native dialog.
-  const [rejecting, setRejecting] = useState(false);
-  const [rejectNote, setRejectNote] = useState('');
-
   const load = async () => {
     let loaded = null;
     try {
@@ -140,41 +125,6 @@ export default function CandidateDetail() {
   const recruitingStage = getRecruitingStage(candidate);
   const history = (candidate.history || []).slice().reverse();
 
-  const handleAction = async (newStatus, note) => {
-    const demoId = candidate.demoCandidateId;
-    if (!demoId) {
-      addToast({ type: 'error', message: 'Could not find the local record for this application.' });
-      return;
-    }
-    const result = changeCandidateStatus(demoId, newStatus, { note });
-    if (result) {
-      const updated = getCandidateById(demoId);
-      if (updated) await syncCandidateToSupabase(updated);
-      const loaded = await load();
-      // Batch 5 (F12): the shared re-fetch round-trips through Supabase
-      // and can return the pre-change row (last-write-wins in
-      // syncCandidateToSupabase), so the screen would show the old status
-      // under a "Status updated" toast. The local row already carries the
-      // new status — if the re-fetch came back stale, show the local row
-      // instead of the stale one.
-      const fresh = getCandidateById(demoId);
-      if (loaded && fresh && normalizeStatus(loaded.status) !== newStatus
-        && normalizeStatus(fresh.status) === newStatus) {
-        setCandidate(mapDemoCandidate(fresh));
-      }
-      addToast({ type: 'success', message: `Status updated to "${result}".` });
-    } else {
-      addToast({ type: 'error', message: 'Status transition not allowed.' });
-    }
-  };
-
-  const confirmReject = () => {
-    const note = rejectNote;
-    setRejecting(false);
-    setRejectNote('');
-    handleAction('Rejected', note);
-  };
-
   return (
     <div className="p-4 max-w-3xl mx-auto">
       <button onClick={() => navigate('/candidates')} className="text-blue-600 hover:underline text-sm mb-4 inline-block">&larr; Back to Pipeline</button>
@@ -226,56 +176,7 @@ export default function CandidateDetail() {
           </div>
         )}
 
-        {allowed.length > 0 && (
-          <div>
-            <h3 className="text-sm font-medium text-gray-700 mb-2">Actions</h3>
-            <div className="flex gap-2 flex-wrap">
-              {allowed.map(s => {
-                const isReopen = s === 'Reviewed' && status === 'Rejected';
-                const a = isReopen
-                  ? { label: 'Reopen', cls: 'bg-yellow-500 hover:bg-yellow-600', desc: 'Reopen candidate to Reviewed stage' }
-                  : ACTION_CONFIG[s];
-                if (!a) return null;
-                return (
-                  <button
-                    key={s}
-                    onClick={() => (s === 'Rejected' ? setRejecting(true) : handleAction(s))}
-                    className={`text-white px-4 py-2 rounded-lg text-sm font-medium ${a.cls}`}
-                    title={a.desc}
-                  >
-                    {a.label}
-                  </button>
-                );
-              })}
-            </div>
-            {rejecting && (
-              <div className="bg-red-50 border border-red-200 rounded-lg p-3 mt-3 space-y-2">
-                <label className="block text-sm font-medium text-gray-700">Rejection reason</label>
-                <textarea
-                  value={rejectNote}
-                  onChange={e => setRejectNote(e.target.value)}
-                  className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  rows={2}
-                  placeholder="Why is this candidate being rejected?"
-                />
-                <div className="flex gap-2">
-                  <button
-                    onClick={confirmReject}
-                    className="bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-700"
-                  >
-                    Confirm rejection
-                  </button>
-                  <button
-                    onClick={() => { setRejecting(false); setRejectNote(''); }}
-                    className="border px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        <ApplicationActions key={candidate.id} row={candidate} refresh={load} />
 
         {allowed.length === 0 && !hasActiveAssignment && (
           <p className="text-sm text-gray-400 italic">No pipeline actions available for this status.</p>
@@ -296,6 +197,8 @@ export default function CandidateDetail() {
                       <span className="mx-1.5 text-gray-400">&rarr;</span>
                       <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[h.to] || 'bg-gray-100'}`}>{h.to}</span>
                     </div>
+                    {h.interviewAt && <p>Interview · {new Date(h.interviewAt).toLocaleString()} · Follow up {new Date(h.followUpAt).toLocaleString()}</p>}
+                    {h.previousDecision && <p>Previous client decision · {h.previousDecision}</p>}
                     {h.note && <p className="text-gray-600 mt-1 text-xs">Note: {h.note}</p>}
                     <p className="text-gray-400 text-xs mt-0.5">{new Date(h.at).toLocaleString()} by {h.by}</p>
                   </div>

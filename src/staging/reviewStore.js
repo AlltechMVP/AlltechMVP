@@ -103,6 +103,32 @@ function from(table){
   return q;
 }
 async function rpc(name,args={}){
+  if (name==='place_hired_application' && account==='admin') {
+    const execute = () => {
+      const db=read();
+      const a=db.applications.find(r=>r.id===args.application&&r.candidate_id===args.person&&r.job_id===args.job);
+      const job=db.jobs.find(j=>j.id===args.job);
+      if(!a || !job || !args.starts || !(args.pay>0&&args.bill>0)) return fail('Invalid placement');
+      const token='placement-'+a.id;
+      let saved=db.assignments.find(r=>r.status==='Active'&&r.job_id===a.job_id&&r.candidate_id===a.candidate_id);
+      if (saved) {
+        if(saved.legacy_id!==token || a.status!=='Active Assignment'||saved.start_date!==args.starts||
+          saved.pay_rate!==args.pay||saved.bill_rate!==args.bill) return fail('Conflict');
+      } else {
+        if(a.status!=='Hired'||a.updated_at!==args.seen||a.client_decision==='Rejected'||job.status!=='Open') return fail('Stale');
+        const at=now();
+        saved={id:Math.max(0,...db.assignments.map(r=>r.id))+1,legacy_id:token,candidate_id:a.candidate_id,
+          job_id:a.job_id,tenant_id:tenant,start_date:args.starts,pay_rate:args.pay,bill_rate:args.bill,status:'Active',updated_at:at};
+        db.assignments.push(saved);
+        a.history=[...(a.history||[]),{at,by:user.email,from:'Hired',to:'Active Assignment',assignmentId:saved.id}];
+        a.status='Active Assignment';
+        a.updated_at=at;
+        persist(db);
+      }
+      return result({application_id:a.id,assignment_id:saved.id,history:a.history,updated_at:a.updated_at});
+    };
+    return navigator.locks ? navigator.locks.request('review-placement',execute) : execute();
+  }
   const db=read();
   if(account==='client'){
     const assigned=db.timesheets.filter(t=>expand(db,t).assignments?.jobs?.client_id===user.client_id);

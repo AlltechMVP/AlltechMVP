@@ -202,6 +202,8 @@ export default function AssignmentForm() {
     ? jobs.find((j) => String(j.id) === String(otherActive[0].jobId))
     : null;
 
+  const saving = React.useRef(false);
+  const draftId = React.useRef(null);
   const handleSave = async (e) => {
     e.preventDefault();
 
@@ -222,6 +224,11 @@ export default function AssignmentForm() {
       return;
     }
 
+    if (saving.current || !canManageAssignments) return;
+    if (!isEdit && form.status === 'Active' && otherActive.some(item => String(item.jobId) === String(form.jobId))) {
+      addToast({ type: 'error', message: 'An active assignment already exists on this order. Review it first.' });
+      return;
+    }
     const all = getAssignments();
     const timestamp = now();
 
@@ -243,7 +250,7 @@ export default function AssignmentForm() {
       }
     } else {
       all.push({
-        id: uid(),
+        id: draftId.current ||= uid(),
         candidateId: form.candidateId,
         jobId: form.jobId,
         startDate: form.startDate,
@@ -257,29 +264,32 @@ export default function AssignmentForm() {
       });
     }
 
-    setAssignments(all);
-
     const savedAssignment = isEdit
       ? all.find((a) => a.id === id || String(a.supabaseAssignmentId) === String(id))
       : all[all.length - 1];
 
-    const syncResult = syncCandidateFromAssignment(savedAssignment);
-    // Sync the assignment row itself to Supabase before navigating, so
-    // the list the user lands on re-fetches after the sync has landed
-    // (a fire-and-forget sync here loses the race and the new
-    // assignment only appears after a manual reload). On failure, stay
-    // on the form with the entries intact so the user can retry.
-    if (savedAssignment) {
-      const assignmentSync = await syncAssignmentToSupabase(savedAssignment);
-      if (assignmentSync === 'failed') {
-        addToast({ type: 'error', message: 'Assignment saved locally, but it could not be saved to the shared store. Your entries are still here — try again.' });
-        return;
-      }
-      if (assignmentSync === 'skipped') {
-        addToast({ type: 'error', message: 'Assignment saved locally. It will sync to the shared store once the candidate and order records sync — your entries are still here.' });
-        return;
-      }
+    if (!savedAssignment) {
+      addToast({type:'error',message:'Assignment not found. Reload before saving.'});
+      return;
     }
+    saving.current = true;
+    try {
+      const outcome = await syncAssignmentToSupabase(savedAssignment);
+      if (!['created','demo','supabase'].includes(outcome)) {
+        addToast({type:'error',message:'Save unconfirmed. Check assignments before retrying.'});
+        return;
+      }
+      if (outcome === 'supabase') {
+        addToast({type:'error',message:'A newer assignment exists. Reload and review before editing.'});
+        return;
+      }
+      const latest = getAssignments();
+      const at = latest.findIndex(item => item.id === savedAssignment.id);
+      if (at < 0) latest.push(savedAssignment);
+      else latest[at] = { ...latest[at], ...savedAssignment };
+      setAssignments(latest);
+    } finally { saving.current = false; }
+    const syncResult = syncCandidateFromAssignment(savedAssignment);
     const preservedNote = otherActive.length > 0
       ? ` Note: ${selectedCandidate?.name || 'This candidate'} already had an Active assignment (${otherActiveJob?.title || 'another order'}) — it was preserved, not ended.`
       : '';
