@@ -21,7 +21,7 @@ try:
       create function auth.uid() returns uuid language sql stable as
         $$select md5(current_setting('fixture.user'))::uuid$$;
       create table profiles(id uuid primary key, tenant_id text,role text);
-      create table jobs(id bigint primary key,tenant_id text,status text);
+      create table jobs(id bigint primary key,tenant_id text,status text,openings int default 1);
       create table applications(id bigint primary key,tenant_id text,candidate_id uuid,job_id bigint,
         status text,updated_at timestamptz,client_decision text,history jsonb);
       create table assignments(id bigint generated always as identity primary key,tenant_id text,
@@ -35,6 +35,7 @@ try:
       insert into jobs values (1,'A','Open'),(2,'A','Open');
       insert into applications select n,'A',md5('person')::uuid,n,'Hired','2026-12-01Z',null,'[]'
         from generate_series(1,2) n;
+      insert into applications values (3,'A',md5('second')::uuid,1,'Hired','2026-12-01Z',null,'[]');
       set alltech.disposable_fixture='yes';
     """)
     db.execute(Path(__file__).with_name('place-hired.sql').read_text())
@@ -44,9 +45,10 @@ try:
         c.execute("select set_config('fixture.user',%s,false)",(user,))
         c.execute("set statement_timeout='5s'")
         return c
-    def place(c,rate=20,job=1,seen='2026-12-01Z'):
-        return c.execute("select place_hired_application(%s,md5('person')::uuid,%s,%s,'2027-01-01',%s,30)",
-                         (job,job,seen,rate)).fetchone()[0]
+    def place(c,rate=20,job=1,seen='2026-12-01Z',second=False,cleared=True,past=False):
+        day='2020-01-06' if past else '2099-01-05'
+        return c.execute('''select place_hired_application(%s,md5(%s)::uuid,%s,%s,%s,%s,30,%s,'America/Chicago',%s)''',
+            (3 if second else job,'second' if second else 'person',job,seen,day,rate,day+' 07:00-06',cleared)).fetchone()[0]
     def denied(c,reason,**kw):
         try:
             place(c,**kw)
@@ -70,22 +72,51 @@ try:
     db.execute('drop trigger stop on applications')
     one.execute('begin')
     first=place(one)
-    with ThreadPoolExecutor(1) as pool:
-        retry=pool.submit(place,two)
-        try:
-            for _ in range(100):
-                if db.execute('select cardinality(pg_blocking_pids(%s))',(two.info.backend_pid,)).fetchone()[0]: break
-                sleep(.01)
-            else: raise AssertionError('no contention observed')
-        finally: one.execute('commit')
-        assert first==retry.result()
+    def contend(fn, *args, **kw):
+        with ThreadPoolExecutor(1) as pool:
+            retry=pool.submit(fn,*args,**kw)
+            try:
+                for _ in range(100):
+                    if db.execute('select cardinality(pg_blocking_pids(%s))',(two.info.backend_pid,)).fetchone()[0]: break
+                    sleep(.01)
+                else: raise AssertionError('no contention observed')
+            finally: one.execute('commit')
+            return retry.result()
+    assert first==contend(place,two)
     denied(two,'conflict',rate=22)
     assert db.execute('select count(*) from assignments').fetchone()==(1,)
     assert db.execute('select status,jsonb_array_length(history) from applications order by id').fetchall()==[
-        ('Active Assignment',1),('Hired',0)]
-    assert place(two,job=2)['assignment_id']!=first['assignment_id']
-    assert db.execute("select count(*) from assignments where status='Active'").fetchone()==(2,)
-    print('PASS role, agency, terms, closed job, stale version, rollback, lock contention, replay, conflict, independent orders')
+        ('Scheduled',1),('Hired',0),('Hired',0)]
+    def change(c,receipt,op='Start',reason=None,cleared=True):
+        return c.execute('''select change_scheduled_placement(%s,md5('person')::uuid,%s,%s,%s,%s,%s,%s)''',
+            (receipt['application_id'],receipt['application_id'],receipt['updated_at'],receipt['assignment_id'],op,reason,cleared)).fetchone()[0]
+    def refuses(msg,*args,**kw):
+        try: change(*args,**kw)
+        except psycopg.Error as err:
+            assert msg in str(err),err
+            return
+        raise AssertionError('unexpected transition')
+    refuses('Too early',one,first)
+    refuses('access',staff('client'),first)
+    refuses('unavailable',staff('other'),first)
+    refuses('Reason required',two,first,'CancelSeat')
+    cancel=change(two,first,'CancelSeat','Changed start',False)
+    assert cancel==change(two,first,'CancelSeat','Changed start',False)
+    assert len(cancel['history'])==2 and cancel['status']=='Hired'
+    denied(two,'Clearance',second=True,cleared=False)
+    one.execute('begin')
+    reserved=place(one,seen=cancel['updated_at'])
+    contend(denied,two,'Full',second=True)
+    assert db.execute("select count(*) filter(where status='Scheduled'),count(*) filter(where status='Active') from assignments").fetchone()==(1,0)
+    refuses('Wrong reservation',one,first,'CancelSeat','Changed start',False)
+    second=place(two,job=2,past=True)
+    refuses('Not cleared',one,second,cleared=False)
+    started=change(two,second)
+    assert started==change(two,second) and started['status']=='Active Assignment'
+    assert db.execute("select count(*) from assignments where status='Active'").fetchone()==(1,)
+    assert db.execute("select status from applications where id=3").fetchone()==('Hired',)
+    print('PASS scopes, rollback, duplicate replay, last seat contention, early start, clearance, cancel, rebook, start')
+
 finally:
     admin.execute('drop database '+name+' with (force)')
     if created: admin.execute('drop role authenticated')

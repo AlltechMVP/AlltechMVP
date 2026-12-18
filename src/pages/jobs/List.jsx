@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { coverage } from '@/lib/placement';
 import { Link } from 'react-router-dom';
 import { getJobs, getCandidates, applyToJob } from '@/utils/storage';
 import {
-  fetchJobs, fetchApplications, fetchAppliedJobIds, syncCandidateToSupabase,
+  fetchAssignments, fetchJobs, fetchApplications, fetchAppliedJobIds, syncCandidateToSupabase,
   reconcilePipeline, isRlsDenied,
 } from '@/lib/pipeline';
 import { useAuth } from '@/context/AuthContext.jsx';
@@ -16,6 +17,7 @@ import { Empty, AccessDenied, Loader } from '@/components/ui';
 // sales presentation never breaks on wifi. Writes still go to the demo
 // store as today, then sync to Supabase (best-effort, fire-and-forget).
 export default function JobsList() {
+  const [seats,setSeats] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [applications, setApplications] = useState([]);
   // The jobs load async — show a loader on mount instead of flashing
@@ -80,6 +82,8 @@ export default function JobsList() {
       try {
         const data = await fetchJobs();
         if (mounted) setJobs(data);
+        if (hasCapability('assignments.manage')) fetchAssignments()
+          .then(rows=>{if(mounted) setSeats(rows);}).catch(()=>{});
       } catch (err) {
         if (isRlsDenied(err)) { if (mounted) setDenied(true); }
         else if (mounted) { setJobs(getJobs()); setUsingFallback(true); }
@@ -129,6 +133,7 @@ export default function JobsList() {
 
   const rows = useMemo(() => {
     return jobs.map(j => {
+      const counts = seats && coverage(j,seats);
       const candCount = applications.filter(a => String(a.jobId) === String(j.id)).length;
       return {
         id: j.id,
@@ -137,18 +142,20 @@ export default function JobsList() {
         location: j.location || '—',
         rate: j.rate ? `$${j.rate}/hr` : '—',
         openings: j.openings ?? '—',
+        coverage: counts ? [counts.reserved,counts.active,counts.available??'—'].join(' / ') : '—',
         status: j.status,
         candidates: candCount,
       };
     });
-  }, [jobs, applications]);
+  }, [jobs, applications,seats]);
 
   const columns = [
     { key: 'title', header: 'Title' },
     { key: 'client', header: 'Client' },
     { key: 'location', header: 'Location' },
     { key: 'rate', header: 'Rate' },
-    { key: 'openings', header: 'Openings' },
+    { key: 'openings', header: 'Seats' },
+    ...(hasCapability('assignments.manage') ? [{key:'coverage',header:'Reserved / Active / Available'}] : []),
     { key: 'status', header: 'Status', render: (v) => (
       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${v === 'Open' ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'}`}>{v}</span>
     )},

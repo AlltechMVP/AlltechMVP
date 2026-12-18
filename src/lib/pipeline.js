@@ -762,6 +762,8 @@ function applySupabaseAssignmentToDemo(row, demo) {
  * 'demo' | 'supabase' | 'created' | 'skipped' | 'failed'.
  */
 export async function syncAssignmentToSupabase(demo) {
+  // Managed placements only change through the placement transaction.
+  if (String(demo?.id).startsWith('placement-')) return 'skipped';
   try {
     if (!demo || !demo.candidateId || !demo.jobId) return 'skipped';
     const candidateUuid = await resolvePersonId(demo.candidateId);
@@ -874,6 +876,19 @@ export async function reconcileAssignments() {
   for (const d of getAssignments()) {
     if (d.supabaseAssignmentId) demoByKey.set(String(d.supabaseAssignmentId), d);
     if (d.id) demoByKey.set(String(d.id), d);
+  }
+  // Refresh read-only local mirrors after activation or cancellation.
+  for (const row of rows) {
+    if (!row.legacyId?.startsWith('placement-')) continue;
+    const twin = demoByKey.get(String(row.legacyId));
+    if (twin && twin.status !== row.status) {
+      const local = getAssignments();
+      const match = local.find(d=>d.id===twin.id);
+      if (match) {
+        Object.assign(match,{status:row.status,updatedAt:row.updatedAt});
+        setAssignments(local);
+      }
+    }
   }
   const missing = rows.filter(
     (a) => !demoByKey.has(String(a.id)) && !demoByKey.has(String(a.legacyId))

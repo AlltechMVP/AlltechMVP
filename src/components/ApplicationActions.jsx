@@ -7,8 +7,10 @@ import { getAllowedTransitions, getCandidates, setCandidates } from '@/utils/sto
 import { supabase } from '@/lib/supabase';
 import { stepPatch, saveStep, place } from '@/lib/recruitingStep';
 
+import {transition} from '@/lib/placement';
+
 const labels = { Reviewed:'Review', Submitted:'Submit to client', Interview:'Schedule interview',
-  Rejected:'Reject', Hired:'Mark hired', Place:'Create assignment' };
+  Rejected:'Reject', Hired:'Mark hired', Place:'Schedule assignment', Start:'Confirm start', CancelSeat:'Cancel reservation' };
 const display = stamp => new Date(stamp).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
 
 function mirror(row, patch) {
@@ -38,6 +40,7 @@ export default function ApplicationActions({ row, refresh }) {
   const choices = hasCapability('pipeline.manage') ? [...getAllowedTransitions(row.status)] : [];
   if (row.status === 'Interview' && hasCapability('pipeline.manage')) choices.unshift('Interview');
   if (row.status === 'Hired' && hasCapability('assignments.manage')) choices.unshift('Place');
+  if (row.status==='Scheduled' && hasCapability('assignments.manage')) choices.push('Start','CancelSeat');
   const action = pending?.action;
   function open(next) {
     setFields({});
@@ -56,9 +59,9 @@ export default function ApplicationActions({ row, refresh }) {
       if (!choices.includes(action) || original.id !== row.id || original.updatedAt !== row.updatedAt)
         throw Error('Record changed. Close and refresh before continuing.');
       let patch;
-      if (action === 'Place') {
-        const receipt = await place(supabase, original, fields);
-        patch = {status:'Active Assignment',updated_at:receipt.updated_at,history:receipt.history};
+      if (['Place','Start','CancelSeat'].includes(action)) {
+        const receipt = action==='Place' ? await place(supabase, original, fields) : await transition(supabase,original,action,fields);
+        patch = {status:receipt.status,updated_at:receipt.updated_at,history:receipt.history};
       } else {
         patch = stepPatch(original,action,fields,profile?.email || profile?.id,getAllowedTransitions(original.status));
         const receipt = await saveStep(supabase, original, patch);
@@ -68,7 +71,7 @@ export default function ApplicationActions({ row, refresh }) {
       mirror(original,patch);
       setPending(null);
       await refresh();
-      addToast({type:'success',message: action === 'Place' ? 'Assignment confirmed.' : 'Saved · ' + action});
+      addToast({type:'success',message: action==='CancelSeat' ? 'Seat released. Candidate returned to Hired.' : 'Saved · '+patch.status});
     } catch (err) {
       if (confirmed) {
         setPending(null);
@@ -85,6 +88,9 @@ export default function ApplicationActions({ row, refresh }) {
   }
   if (!row.candidateId || !row.jobId || !row.updatedAt) return <span className="text-xs">Refresh shared record to edit</span>;
   return <div className="space-y-2 whitespace-normal text-xs">
+    {row.status==='Scheduled' && latest?.instant && <p className="font-medium text-indigo-800">
+      Seat reserved · {new Date(latest.instant).toLocaleString('en-US',{timeZone:latest.zone,dateStyle:'medium',timeStyle:'short'})} · {latest.zone}
+    </p>}
     {row.clientDecision && <p>Client · {row.clientDecision} {row.clientDecisionNote}</p>}
     {row.rejectedReason && <p>Reason · {row.rejectedReason}</p>}
     {row.status==='Interview' && latest?.interviewAt && <div>
@@ -113,11 +119,24 @@ export default function ApplicationActions({ row, refresh }) {
           {action==='Submitted' && <p>Record this submission in Alltech. No external message will be sent.</p>}
           {action==='Place' && <>
             {input('Start date','start','date')}
+            {input('Site start time','time','time')}
+            <label className="block text-sm">Site time zone
+              <select required value={fields.zone||''} onChange={e=>setFields({...fields,zone:e.target.value})}
+                className="block w-full border rounded-lg mt-1 p-2">
+                <option value="">Choose time zone</option>
+                {['America/New_York','America/Chicago','America/Denver','America/Phoenix','America/Los_Angeles','America/Anchorage','Pacific/Honolulu'].map(z=><option key={z}>{z}</option>)}
+              </select>
+            </label>
             {input('Hourly pay ($)','pay','text')}
             {input('Hourly bill ($)','bill','text')}
             {Number(fields.bill)<Number(fields.pay) && <p className="text-amber-800">Bill rate is below pay. Check the margin.</p>}
-            <p className="text-xs">This creates an active assignment. Verify onboarding and start readiness first. Other orders stay unchanged.</p>
+            <p className="text-xs">This reserves one seat. Confirm the worker’s arrival at or after the site start time to activate.</p>
           </>}
+          {action==='CancelSeat' && input('Reason for releasing this seat','reason','text')}
+          {['Start','Place'].includes(action) && <label className="block text-sm">
+            <input type="checkbox" required checked={!!fields.cleared} onChange={e=>setFields({...fields,cleared:e.target.checked})} />
+            {action==='Start' ? ' I verified clearance and the worker has started.' : ' I verified onboarding clearance for this order.'}
+          </label>}
           {error && <p role="alert" className="text-red-700">{error}</p>}
           <div className="flex justify-end gap-4"><button type="button" onClick={()=>setPending(null)}>Cancel</button>
             <button type="submit" className="bg-blue-700 text-white px-4 py-2 rounded-lg">{saving?'Saving…':'Confirm'}</button></div>

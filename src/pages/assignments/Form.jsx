@@ -35,6 +35,7 @@ export default function AssignmentForm() {
   });
 
   useEffect(() => {
+    if (!isEdit || String(id).startsWith("placement-")) return;
     (async () => {
       setCandidates(getCandidates());
       // ATS/CRM milestone (slice 6): the demo store is the job list, but
@@ -115,6 +116,10 @@ export default function AssignmentForm() {
         if (!existing) {
           addToast({ type: 'error', message: 'Assignment not found.' });
           navigate('/assignments');
+          return;
+        }
+        if (String(existing.id).startsWith('placement-')) {
+          navigate('/candidates');
           return;
         }
         setForm({
@@ -225,6 +230,13 @@ export default function AssignmentForm() {
     }
 
     if (saving.current || !canManageAssignments) return;
+    const original = getAssignments().find(a=>String(a.id)===String(id)|| String(a.supabaseAssignmentId)===String(id));
+    if (!isEdit || String(original?.id||id).startsWith('placement-') ||
+        (form.status==='Active' && (original?.status!=='Active' || original.startDate!==form.startDate ||
+          original.jobId!==form.jobId || original.candidateId!==form.candidateId))) {
+      addToast({type:'error',message:'Schedule and start new placements from the candidate pipeline.'});
+      return;
+    }
     if (!isEdit && form.status === 'Active' && otherActive.some(item => String(item.jobId) === String(form.jobId))) {
       addToast({ type: 'error', message: 'An active assignment already exists on this order. Review it first.' });
       return;
@@ -304,6 +316,7 @@ export default function AssignmentForm() {
   const inputCls = 'w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500';
   const labelCls = 'block text-sm font-medium text-gray-700 mb-1';
 
+  if (!isEdit || String(id).startsWith("placement-")) return <div className="p-6">Schedule and confirm starts in the candidate pipeline. <button className="text-blue-700 underline" onClick={()=>navigate("/candidates")}>Open candidates</button></div>;
   return (
     <div className="p-4 max-w-2xl mx-auto">
       <h1 className="text-xl font-semibold mb-4">{isEdit ? 'Edit Assignment' : 'Create Assignment'}</h1>
