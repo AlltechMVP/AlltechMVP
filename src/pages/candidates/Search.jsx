@@ -1,3 +1,7 @@
+import { supabase } from '@/lib/supabase';
+import { isDev, isDemoMode } from '@/config/dev';
+import { compareProfile, saveProfile } from '@/lib/profileMatch';
+import { OrderReview, ProfileReview } from '@/components/ProfileReview.jsx';
 import { recruiterIntake } from '@/lib/recruiterIntake';
 import { matchesSearch } from '@/lib/candidateIntake';
 import { useCapabilities } from '@/lib/capabilities';
@@ -27,13 +31,6 @@ const STATUS_COLORS = {
   'Active Assignment': 'bg-green-100 text-green-800',
   'Assignment Ended': 'bg-orange-100 text-orange-800',
 };
-
-// ATS/CRM milestone (slice 6): search the existing talent pool by name and
-// contact info (email/phone). Candidate records have ONLY name/email/phone/
-// resume_url/status — there are no skills, location, or availability
-// columns, so those can't be searched yet (backlog, noted on the page).
-// Shared rows use person IDs (offline demo uses email); each row lists the orders the
-// person is on with the stage per order, and offers "Submit to order".
 
 function dedupePersons(rows) {
   const byEmail = new Map();
@@ -70,8 +67,14 @@ function demoApplications() {
 }
 
 export default function TalentSearch() {
+  const { profile, role } = useAuth();
+  const key = JSON.stringify([profile?.id, profile?.tenant_id, role]);
+  return <SearchSession key={key} />;
+}
+
+function SearchSession() {
   const { hasCapability } = useCapabilities();
-  const { session } = useAuth();
+  const { session, profile } = useAuth();
   const { addToast } = useToasts();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -82,6 +85,48 @@ export default function TalentSearch() {
   const [usingFallback, setUsingFallback] = useState(false);
   const [denied, setDenied] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+
+  const [criteria, change] = useState({ job: '', skills: '', shift: '', start: '' });
+  const [profiles, setProfiles] = useState(new Map());
+  const [mode, setMode] = useState('loading');
+  const [revision, reload] = useState(0);
+  const [editing, edit] = useState(null);
+  const job = jobs.find(j => String(j.id) === criteria.job);
+  const preview = mode === 'preview';
+  const enabled = !usingFallback && (mode === 'shared' || preview);
+
+  useEffect(() => {
+    let active = true;
+    setMode('loading');
+    setProfiles(new Map());
+    edit(null);
+    (async () => {
+      try {
+        const { data, error } = await supabase.from('candidate_matching_profiles')
+          .select('*').eq('tenant_id', profile.tenant_id);
+        if (!active) return;
+        if (error) {
+          if ((isDev || isDemoMode) && ['PGRST205','42P01'].includes(error.code)) {
+            setMode('preview');
+            return;
+          }
+          throw error;
+        }
+        setProfiles(new Map(data.filter(row => row.tenant_id === profile.tenant_id)
+          .map(row => [row.candidate_id, row])));
+        setMode('shared');
+      } catch { if (active) setMode('unavailable'); }
+    })();
+    return () => { active = false; };
+  }, [revision, profile.tenant_id]);
+
+  async function save(current, values) {
+    const result = preview ? { ...current, ...values, updated_at: new Date().toISOString() }
+      : await saveProfile(supabase, current, values);
+    setProfiles(previous => new Map(previous).set(current.candidate_id, result));
+    edit(null);
+    addToast({ type: 'success', message: preview ? 'Applied to this preview only.' : 'Matching profile saved.' });
+  }
 
   const userEmail = session?.user?.email || '';
 
@@ -132,7 +177,11 @@ export default function TalentSearch() {
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     let items = persons;
-    if (q) items = items.filter(p => matchesSearch(p, q));
+    if (q) items = items.filter(p => {
+      const info = enabled && profiles.get(p.id);
+      return matchesSearch(p, q) || (info && [...info.skills, info.work_area, ...info.shifts]
+        .some(value => value.toLowerCase().includes(q)));
+    });
     const belongs = (a, p) => usingFallback
       ? Boolean(p.email && (a.email || '').trim().toLowerCase() === p.email.trim().toLowerCase())
       : a.candidateId === p.id;
@@ -156,12 +205,31 @@ export default function TalentSearch() {
         viewId: latest?.id || p.demoCandidateId || p.id,
       };
     });
-  }, [persons, applications, query, statusFilter, usingFallback]);
+  }, [persons, applications, query, statusFilter, usingFallback, enabled, profiles]);
 
   const columns = [
     { key: 'name', header: 'Candidate', render: (v, row) => (
       <Link to={`/candidates/${row.viewId}`} className="text-blue-600 hover:underline font-medium">{v}</Link>
     )},
+    { key: 'profile', header: job ? 'Order comparison' : 'Matching profile', render: (_, row) => {
+      if (!enabled) return '—';
+      const info = profiles.get(row.id);
+      const result = job && compareProfile(info, { ...criteria, location: job.location });
+      return <div className="text-xs space-y-1 min-w-44 whitespace-normal">
+        {info?.updated_at && <p className="text-slate-500">Updated {new Date(info.updated_at).toLocaleDateString()}</p>}
+        {result ? <>
+          {!!result.matched.length && <p className="text-green-800">Listed · {result.matched.join(', ')}</p>}
+          {!!result.verify.length && <p className="text-amber-800">Verify · {result.verify.join(', ')}</p>}
+          {result.checks.map(check => <p key={check}>{check}</p>)}
+          {!result.checks.length && !result.matched.length && !result.verify.length && <p>Select comparison criteria</p>}
+        </> : <>
+          <p>{info?.skills?.join(', ') || 'No skills recorded'}</p>
+          <p>{[info?.work_area, info?.shifts?.join(', '), info?.available_from].filter(Boolean).join(' · ')}</p>
+        </>}
+        {!info && !preview ? <p>Agency link unverified</p> : hasCapability('pipeline.manage') &&
+          <button type="button" className="text-blue-700 underline" onClick={() => edit(row)}>Review profile</button>}
+      </div>;
+    }},
     { key: 'email', header: 'Email' },
     { key: 'phone', header: 'Phone', render: (v) => v || '—' },
     { key: 'status', header: 'Status', render: (v) => (
@@ -239,15 +307,21 @@ export default function TalentSearch() {
         </p>
       )}
 
-      <p className="text-sm text-gray-600 mb-4">
-        Search covers name, email, and phone. Skills, location, and availability aren&apos;t stored on
-        candidate records yet, so they can&apos;t be searched — that&apos;s in the backlog.
-      </p>
+      {preview && !usingFallback && <p role="status" className="mb-3 text-amber-800">
+        Preview only. Use synthetic data. Profiles clear when you leave this page.
+      </p>}
+      {!usingFallback && mode === 'unavailable' && <p role="alert">Matching profiles unavailable.</p>}
+      {!usingFallback && !preview && <button type="button" disabled={mode === 'loading'}
+        className="text-blue-700 text-sm mb-2" onClick={() => reload(n => n + 1)}>Reload matching profiles</button>}
+      {enabled && <OrderReview jobs={jobs} criteria={criteria} change={change} />}
+      {enabled && editing && hasCapability('pipeline.manage') && <ProfileReview person={editing}
+        profile={profiles.get(editing.id) || { candidate_id: editing.id }}
+        preview={preview} save={save} close={() => edit(null)} />}
 
       <div className="flex items-center gap-3 mb-4">
         <input
           type="text"
-          placeholder="Search by name, email, or phone"
+          aria-label="Search candidates" placeholder={enabled ? 'Name, contact, skill, area or shift' : 'Name, email or phone'}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className="border rounded px-3 py-1.5 text-sm w-80"
