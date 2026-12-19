@@ -44,3 +44,92 @@ def run(db,staff):
     blocked('retained',one,'outreach',1,'x',1,dict(note,note='Different'))
     assert save(two,'outreach',1,'x',1,dict(note,done=True))['version']==2
     print('PASS account and contact scopes, independent opportunities, retries, stale saves, immutable outreach')
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+    def rows(c,k='account',scope=None):
+        return c.execute('select office_list(%s,%s)',(k,scope)).fetchone()[0]
+    def refused(c,statement):
+        try:
+            c.execute(statement)
+        except psycopg.Error as e:
+            assert e.sqlstate=='42501' or 'Append only' in str(e) or 'Forbidden' in str(e),e
+            return
+        raise AssertionError('unexpected access')
+    blocked('Invalid field',one,'account',1,'account-1',1,dict(plan,by='fake'))
+    blocked('Contact mismatch',one,'account',1,'account-1',1,dict(plan,contact='10'))
+    blocked('Invalid deal',one,'deal',1,'d3',0,dict(deal,weekly=-1))
+    refused(one,"update office_private.events set version=99")
+    refused(db,"delete from office_private.events")
+    refused(staff('client'),"select office_list('deal',null)")
+    sales=staff('sales')
+    assert len(rows(sales,'deal'))==2
+    refused(sales,"select office_list('outreach',null)")
+    db.execute("update office_private.access set can_edit=false where staff=md5('sales')::uuid")
+    blocked('Forbidden',sales,'account',1,'account-1',1,plan)
+    assert rows(sales)==[saved]
+    db.execute("delete from office_private.access where staff=md5('sales')::uuid")
+    assert rows(sales)==[]
+    save(one,'account',2,'account-2',0,dict(plan,contact=''))
+    assert len(rows(one))==2 and rows(two)==[saved] and rows(two,scope=2)==[]
+    blocked('Forbidden',two,'account',2,'account-2',1,dict(plan,contact=''))
+    db.execute("update jobs set client_id=2 where id=1")
+    assert rows(one,'outreach')==[]
+    db.execute("update jobs set client_id=1 where id=1")
+    db.execute("update applications set candidate_id=md5('different')::uuid where id=1")
+    assert rows(one,'outreach')==[]
+    db.execute("update applications set candidate_id=md5('person')::uuid where id=1")
+    assert len(rows(one,'outreach'))==1
+    print('PASS read-only, revoked grants, same-tenant separation, re-linked application, protected history')
+
+    # Two independent cluster logins. This fixture maps session_user, never a client parameter.
+    names=['qa_'+uuid4().hex for _ in range(2)]
+    sessions=[]
+    try:
+        for name,who in zip(names,['one','two']):
+            db.execute('create role '+name+' login in role authenticated')
+            db.execute("insert into profiles values(md5(%s)::uuid,'A','recruiter')",(name,))
+            db.execute("""insert into office_private.access select tenant_id,client_id,md5(%s)::uuid,category,can_edit
+                from office_private.access where staff=md5(%s)::uuid""",(name,who))
+        db.execute("create or replace function auth.uid() returns uuid language sql stable as $$select md5(session_user::text)::uuid$$")
+        def login(name):
+            c=psycopg.connect(host='127.0.0.1',dbname=db.info.dbname,user=name,autocommit=True)
+            sessions.append(c)
+            c.execute("set statement_timeout='5s'")
+            return c
+        left,right=map(login,names)
+        def race(connections,kind,key,seen,bodies):
+            gate=Barrier(2,timeout=5)
+            def attempt(c,body):
+                gate.wait()
+                try:
+                    return save(c,kind,1,key,seen,body)
+                except psycopg.Error as e:
+                    if 'Stale' in str(e):return None
+                    raise
+            with ThreadPoolExecutor(2) as pool:
+                return list(pool.map(attempt,connections,bodies))
+        with left.transaction(force_rollback=True):
+            save(left,'deal',1,'rollback',0,deal)
+            assert len(rows(left,'deal'))==3 and len(rows(right,'deal'))==2
+        assert len(rows(left,'deal'))==2
+        edits=race([left,right],'account','account-1',1,[dict(plan,summary=s) for s in ('A','B')])
+        assert edits.count(None)==1
+        winner=next(x for x in edits if x)
+        assert winner['history'][0]==saved['history'][0] and winner['version']==2
+        assert rows(right)==[winner] and rows(left,scope=1)==[winner]
+        assert winner['by']==str([left,right][edits.index(winner)].execute('select auth.uid()').fetchone()[0])
+        loser=[left,right][edits.index(None)]
+        resolved=save(loser,'account',1,'account-1',2,dict(plan,summary='Reviewed'))
+        assert [h['version'] for h in resolved['history']]==[1,2,3]
+        assert resolved['by']!=winner['by']
+        other=login(names[0])
+        a,b=race([left,other],'deal','retry',0,[deal,deal])
+        assert a==b and len(a['history'])==1
+        left.close()
+        assert rows(login(names[0]),scope=1)==[resolved]
+        assert len(rows(right,'deal'))==3
+        print('PASS distinct DB logins, one concurrent winner, reload, resolved edit, simultaneous retry, reconnect')
+    finally:
+        for c in sessions:c.close()
+        for name in names:db.execute('drop role if exists '+name)
