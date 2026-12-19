@@ -11,3 +11,13 @@ test('reject missing and mismatched review receipts',async()=>{
     await assert.rejects(review({rpc:async()=>({data})},{id:1}),/unavailable/);
   }
 });
+import {expiry,siteDate} from '../src/lib/readiness.js';
+test('expiry is inclusive at the site, not at the browser',()=>{
+  const at=new Date('2027-01-02T04:30:00Z');
+  assert.equal(siteDate('America/Chicago',at),'2027-01-01');
+  const r={packet:true,site:true,through:'2027-01-01'};
+  assert.deepEqual(blockers(r,'2027-01-01'),[]);
+  assert.equal(expiry(r,'2026-12-26'),'Renew soon');
+  assert.equal(blockers(r,'2027-01-02').length,1);
+  assert.equal(blockers({...r,through:null},'2027-01-01').length,1);
+});

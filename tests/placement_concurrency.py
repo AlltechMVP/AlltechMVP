@@ -65,9 +65,9 @@ try:
     denied(one,'Order unavailable')
     db.execute("update jobs set status='Open' where id=1")
     denied(one,'Incomplete')
-    def review(c,n=1,rev=0,site=True):
-        return c.execute("select placement_review(%s,md5(%s)::uuid,%s,%s,true,%s)",
-          (n,'second' if n==3 else 'person',2 if n==2 else 1,rev,site)).fetchone()[0]
+    def review(c,n=1,rev=0,site=True,through='2100-01-01'):
+        return c.execute("select placement_review(%s,md5(%s)::uuid,%s,%s,true,%s,%s)",
+          (n,'second' if n==3 else 'person',2 if n==2 else 1,rev,site,through)).fetchone()[0]
     for user in ['other','client']:
         try: review(staff(user))
         except psycopg.Error as exc: assert 'unavailable' in str(exc)
@@ -77,7 +77,9 @@ try:
     except psycopg.Error as exc: assert 'Stale' in str(exc)
     else: raise AssertionError('stale review')
     denied(one,'Incomplete',job=2)
-    review(one,2)
+    review(one,2,through='2020-01-06')
+    denied(one,'Incomplete',job=2,past=True)
+    review(one,2,1)
     review(two,3)
     db.execute("insert into worker_requirements values ('A',md5('person')::uuid,'Orientation',false)")
     denied(one,'Incomplete')
@@ -116,7 +118,9 @@ try:
         raise AssertionError('unexpected transition')
     review(one,1,1,False)
     refuses('Incomplete',one,first)
-    review(one,1,2)
+    review(one,1,2,through='2020-01-01')
+    refuses('Incomplete',one,first)
+    review(one,1,3)
     refuses('Too early',one,first)
     refuses('access',staff('client'),first)
     refuses('unavailable',staff('other'),first)
