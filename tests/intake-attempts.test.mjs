@@ -16,3 +16,18 @@ test('only a matching receipt confirms an attempt',async()=>{
   await assert.rejects(submitAttempt(db,{...p,request_id:'second'}));
   assert.equal((await submitAttempt(db,p)).id,'abc');
 });
+import {signals,proposal,recordDecision} from '../src/lib/intakeAttempts.js';
+test('a shared phone permits a separate person but never selects a match',()=>{
+  const signal=signals({phone:'+1 555 012 3456',email:'a@test.com'},{phone:'5550123456',email:'b@test.com'});
+  assert.equal(signal,'Phone only');
+  const t={id:'test',events:[],matches:[{id:'x',signal}]};
+  assert.throws(()=>proposal(t,'','Compared names'));
+  assert.equal(proposal(t,'new','Different people').operation,'Create');
+  assert.equal(proposal(t,'x','Verified').person,'x');
+  t.matches[0].signal='Email';
+  assert.throws(()=>proposal(t,'new','Duplicate'));
+});
+test('confirmation refuses a stale revision',async()=>{
+  await assert.rejects(recordDecision({rpc:async()=>({data:{id:'a',revision:1,operation:'Link'}})},
+    {attempt:'a',revision:1,operation:'Link'}),/unconfirmed/);
+});

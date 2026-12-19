@@ -1,3 +1,4 @@
+import IntakeInbox from '@/components/IntakeInbox.jsx';
 import Renewals from '@/components/Renewals.jsx';
 import ApplicationActions from '@/components/ApplicationActions.jsx';
 import React, { useState, useMemo, useEffect } from 'react';
@@ -204,6 +205,7 @@ export default function CandidatesList() {
         <h1 className="text-xl font-semibold">Candidate Pipeline</h1>
       </div>
 
+      {!usingFallback && hasCapability('pipeline.manage') && <IntakeInbox refresh={load}/>}
       {!loading && !usingFallback && hasCapability('assignments.manage') && <Renewals rows={data}/>}
       {usingFallback && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">

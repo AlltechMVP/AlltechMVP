@@ -35,3 +35,57 @@ begin
 end $$;
 revoke all on function public.receive_application(bigint,uuid,jsonb) from public;
 grant execute on function public.receive_application(bigint,uuid,jsonb) to authenticated;
+
+create table public.intake_people(id uuid primary key default gen_random_uuid(),tenant_id text not null,
+ name text not null,email text not null,phone text);
+create unique index intake_email on public.intake_people(tenant_id,lower(trim(email)));
+create table public.intake_events(attempt_id uuid references public.intake_attempts,revision int,entry jsonb not null,
+ primary key(attempt_id,revision));
+revoke all on public.intake_people,public.intake_events from authenticated,public;
+
+create function public.intake_signal(a jsonb,e text,p text) returns text language sql immutable set search_path='' as $$
+ select case when lower(trim(a->>'email'))=lower(trim(e)) then 'Email'
+  when length(regexp_replace(p,'[^0-9]','','g'))>=10 and
+    regexp_replace(regexp_replace(p,'[^0-9]','','g'),'^1([0-9]{10})$','\1')=
+    regexp_replace(regexp_replace(a->>'phone','[^0-9]','','g'),'^1([0-9]{10})$','\1')
+    then 'Phone only' end
+$$;
+create function public.intake_queue() returns jsonb language sql security definer set search_path='' as $$
+ select coalesce(jsonb_agg(jsonb_build_object('id',t.id,'answers',t.answers,'job',t.job,'title','Order '||t.job,'at',t.at,
+   'matches',coalesce((select jsonb_agg(jsonb_build_object('id',p.id,'name',p.name,'email',p.email,
+       'signal',public.intake_signal(t.answers,p.email,p.phone),'stage',a.status))
+     from public.intake_people p left join public.applications a on a.candidate_id=p.id and a.tenant_id=t.tenant_id and a.job_id=t.job
+     where p.tenant_id=t.tenant_id and public.intake_signal(t.answers,p.email,p.phone) is not null),'[]'),
+   'events',coalesce((select jsonb_agg(entry order by revision) from public.intake_events where attempt_id=t.id),'[]')
+ ) order by t.at desc),'[]') from public.intake_attempts t join public.profiles u on t.tenant_id=u.tenant_id
+ where u.id=auth.uid() and u.role in ('recruiter','admin')
+$$;
+revoke all on function public.intake_queue() from public;
+grant execute on function public.intake_queue() to authenticated;
+
+create function public.decide_intake(attempt uuid,revision int,operation text,person uuid,reason text)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare t public.intake_attempts; p public.intake_people; prev jsonb; n int; event jsonb;
+begin
+ select x.* into t from public.intake_attempts x join public.profiles u on u.tenant_id=x.tenant_id
+  where x.id=$1 and u.id=auth.uid() and u.role in ('recruiter','admin') for update of x;
+ if not found then raise exception 'Unavailable'; end if;
+ select count(*) into n from public.intake_events v where v.attempt_id=t.id;
+ if n is distinct from $2 or coalesce(length(trim(reason)),0) not between 1 and 240 then raise exception 'Stale'; end if;
+ select entry into prev from public.intake_events v where v.attempt_id=t.id and v.revision=n;
+ event:=jsonb_build_object('operation',operation,'reason',reason,'at',clock_timestamp(),'by',auth.uid());
+ if n=0 and operation in ('Link','Create') then
+   if operation='Link' then
+     select * into p from public.intake_people x where x.id=person and x.tenant_id=t.tenant_id
+       and public.intake_signal(t.answers,x.email,x.phone) is not null;
+     if not found then raise exception 'No match'; end if;
+   elsif person is not null or exists(select from public.intake_people x where x.tenant_id=t.tenant_id
+       and public.intake_signal(t.answers,x.email,x.phone)='Email') then raise exception 'Duplicate email';
+   end if;
+   event:=event||jsonb_build_object('person',person,'name',p.name);
+ else raise exception 'Invalid decision'; end if;
+ insert into public.intake_events values(t.id,n+1,event);
+ return jsonb_build_object('id',t.id,'revision',n+1,'operation',operation);
+end $$;
+revoke all on function public.decide_intake(uuid,int,text,uuid,text) from public;
+grant execute on function public.decide_intake(uuid,int,text,uuid,text) to authenticated;

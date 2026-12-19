@@ -27,3 +27,19 @@ def run(db,staff):
     reject('permission denied',worker.execute,"delete from intake_attempts")
     assert db.execute("select answers->>'answer' from intake_attempts order by at").fetchall()==[('AM',),('PM',)]
     print('PASS applicant replay, changed answer, direct write denial, tenant and role')
+    first,second=staff('one'),staff('two')
+    db.execute("""insert into intake_people values
+      (md5('person')::uuid,'A','Original','one@example.test','5550100200'),
+      (md5('wrong')::uuid,'A','Shared phone','other@example.test','5550100200'),
+      (md5('outside')::uuid,'B','Unrelated','one@example.test','5550100200')""")
+    def queue(c): return c.execute("select intake_queue()").fetchone()[0]
+    assert queue(worker)==queue(staff('other'))==[]
+    assert len(queue(first)[0]['matches'])==2
+    def decide(c,receipt,v,op,who=None,why='Checked contact'):
+        return c.execute("select decide_intake(%s,%s,%s,md5(%s)::uuid,%s)",(receipt['id'],v,op,who,why)).fetchone()[0]
+    reject('Unavailable',decide,worker,a,0,'Link','person')
+    reject('No match',decide,first,a,0,'Link','outside')
+    reject('Duplicate email',decide,first,a,0,'Create')
+    assert decide(first,a,0,'Link','wrong')['revision']==1
+    reject('Stale',decide,second,a,0,'Link','person')
+    print('PASS cross-agency exclusion, shared phone and stale match')
