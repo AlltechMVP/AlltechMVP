@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { supabase } from "../../lib/supabase";
-import { fetchAssignments, syncTimesheetToSupabase, pickPersonRow } from "@/lib/pipeline";
+import {canReport,timeIssue} from '@/lib/workDates';
+import { ensureDemoAssignment, fetchAssignments, syncTimesheetToSupabase, pickPersonRow } from "@/lib/pipeline";
 import {
   getTimesheets, setTimesheets, getAssignments,
   applyTimesheetCompliance, uid, now, fridayOfCurrentWeek,
@@ -13,7 +14,7 @@ import {
 // were submitted as strings, and it alerted success even when the insert
 // failed. This version resolves the candidate's person row by the signed-in
 // user's email (a candidate can read only their own row), offers only
-// their own Active assignments, takes a week-ending date (defaulting to
+// their own confirmed work periods, takes a week-ending date (defaulting to
 // this week's Friday), submits numeric hours, and surfaces real errors
 // in the UI instead of alerting success.
 // It writes to the DEMO store (the canonical write path, same as the
@@ -105,7 +106,7 @@ const TimesheetEntry = () => {
         const all = await fetchAssignments();
         const demoRows = getAssignments();
         mine = (all || [])
-          .filter((a) => a.candidateId === person.id && a.status === "Active")
+          .filter((a) => a.candidateId === person.id && canReport(a))
           .map((a) => ({
             ...a,
             // The demo store is the canonical write path: the timesheet
@@ -178,6 +179,7 @@ const TimesheetEntry = () => {
 
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
+    if (submitting) return;
     setSubmitError("");
     if (!personId || !assignmentId || !weekEnding) {
       setSubmitError("Pick an assignment and a week ending first.");
@@ -191,6 +193,18 @@ const TimesheetEntry = () => {
       setSubmitError("Enter at least some hours before submitting.");
       return;
     }
+    setSubmitting(true);
+    // Check again on submit. The order may have ended in another session.
+    try{
+      const selected=assignments.find(a=>String(a.demoAssignmentId)===String(assignmentId));
+      const current=(await fetchAssignments()).find(a=>a.id===selected?.id && a.candidateId===personId);
+      const issue=timeIssue(current,generateWeekDates(weekEnding),numeric);
+      if(issue){setSubmitting(false);setSubmitError(issue);return;}
+      if(String(ensureDemoAssignment(current))!==String(assignmentId)) throw Error();
+    }catch{
+      setSubmitting(false);
+      setSubmitError('Could not confirm your work period. Your hours are still here.');return;
+    }
     // One timesheet per assignment + week: a second submit for the same
     // week is a duplicate, not a new timesheet — UNLESS the existing row
     // is the auto-created Draft, which the candidate fills in and submits
@@ -199,10 +213,10 @@ const TimesheetEntry = () => {
       (t) => String(t.assignmentId) === String(assignmentId) && t.weekEnding === weekEnding
     );
     if (existing && existing.status !== "Draft") {
+      setSubmitting(false);
       setSubmitError("A timesheet for this assignment and week already exists.");
       return;
     }
-    setSubmitting(true);
     // Write to the DEMO store (the canonical write path) and sync up —
     // the same pattern the timekeeping Form uses. Inserting directly into
     // Supabase created duplicates: the direct row had no legacy_id, so
@@ -247,9 +261,12 @@ const TimesheetEntry = () => {
       all.push(row);
     }
     setTimesheets(all);
-    // Fire-and-forget sync (never throws); the demo write above already
-    // succeeded, and the recruiter/client read it from Supabase.
-    syncTimesheetToSupabase(row);
+    const result=await syncTimesheetToSupabase(row);
+    if(!['created','demo'].includes(result)){
+      setSubmitting(false);
+      setSubmitError('Submission unconfirmed. Check the saved timecard with your recruiter before entering it again.');
+      return;
+    }
     setSubmitting(false);
     setSubmitted(true);
   };
@@ -283,7 +300,7 @@ const TimesheetEntry = () => {
     return (
       <div className="p-6 max-w-md mx-auto">
         <h1 className="text-xl font-bold mb-4">Timesheet Entry</h1>
-        <p className="text-sm text-gray-600">You have no active assignments yet — time entry opens once a recruiter creates one for you.</p>
+        <p className="text-sm text-gray-600">No confirmed work periods are available. Contact your recruiter if you worked.</p>
       </div>
     );
   }
@@ -313,7 +330,7 @@ const TimesheetEntry = () => {
             >
               {assignments.map((a) => (
                 <option key={a.demoAssignmentId} value={String(a.demoAssignmentId)}>
-                  {a.jobTitle} — {a.clientName || ""}
+                  {a.jobTitle} — {a.clientName || ""} · {a.startDate} to {a.endDate||"present"}
                 </option>
               ))}
             </select>

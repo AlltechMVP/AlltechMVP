@@ -33,6 +33,7 @@ begin
 end $$;
 revoke all on function public.placement_review(bigint,uuid,bigint,int,boolean,boolean,date) from public;
 grant execute on function public.placement_review(bigint,uuid,bigint,int,boolean,boolean,date) to authenticated;
+alter table public.assignments add column end_date date;
 alter table public.assignments add column replaces_id bigint references public.assignments(id);
 create unique index one_replacement on public.assignments(tenant_id,replaces_id)
   where replaces_id is not null and status<>'Cancelled';
@@ -96,9 +97,9 @@ begin
   select tenant_id into agency from public.profiles where id=auth.uid() and role in
     ('admin','admin_assistant','ceo','cfo','director','branch-manager','sales-rep','sales-manager','recruiter','backoffice');
   if nullif(btrim(agency),'') is null then raise exception 'No placement access'; end if;
-  if seen is null or operation is null or operation not in ('Start','CancelSeat','NoShow') then raise exception 'Invalid action'; end if;
-  if operation in ('CancelSeat','NoShow') and nullif(btrim(reason),'') is null then raise exception 'Reason required'; end if;
-  target:=case when operation='NoShow' then 'No-show' when operation='Start' then 'Active Assignment' else 'Hired' end;
+  if seen is null or operation is null or operation not in ('Start','CancelSeat','NoShow','End') then raise exception 'Invalid action'; end if;
+  if operation in ('CancelSeat','NoShow','End') and nullif(btrim(reason),'') is null then raise exception 'Reason required'; end if;
+  target:=case when operation='End' then 'Assignment Ended' when operation='NoShow' then 'No-show' when operation='Start' then 'Active Assignment' else 'Hired' end;
   select * into a from public.applications where id=application and candidate_id=person and job_id=job
     and tenant_id=agency for update;
   if not found then raise exception 'Application unavailable'; end if;
@@ -109,7 +110,9 @@ begin
     and (last_event->>'cleared')::boolean is not distinct from cleared then
     return jsonb_build_object('status',a.status,'application_id',a.id,'assignment_id',p.id,'updated_at',a.updated_at,'history',a.history);
   end if;
-  if a.status is distinct from 'Scheduled' or p.status is distinct from 'Scheduled' or a.updated_at is distinct from seen
+  if a.status is distinct from (case when operation='End' then 'Active Assignment' else 'Scheduled' end)
+    or p.status is distinct from (case when operation='End' then 'Active' else 'Scheduled' end)
+    or a.updated_at is distinct from seen
     then raise exception 'Stale reservation'; end if;
   select status into order_state from public.jobs where id=job and tenant_id=agency for update;
   if not found then raise exception 'Order unavailable'; end if;
@@ -125,11 +128,14 @@ begin
       or a.client_decision='Rejected' then raise exception 'Not cleared'; end if;
     if last_event->>'instant' is null or stamp < (last_event->>'instant')::timestamptz then raise exception 'Too early'; end if;
   end if;
-  update public.assignments set status=case when operation='NoShow' then 'No-show' when operation='Start' then 'Active' else 'Cancelled' end,
-    updated_at=stamp where id=p.id and tenant_id=agency;
+  if operation='End' and (last_event->>'zone' is null or (stamp at time zone (last_event->>'zone'))::date<p.start_date)
+    then raise exception 'Invalid site date'; end if;
+  update public.assignments set end_date=case when operation='End' then (stamp at time zone (last_event->>'zone'))::date else end_date end,
+    status=case when operation='End' then 'Ended' when operation='NoShow' then 'No-show' when operation='Start' then 'Active' else 'Cancelled' end,
+    updated_at=stamp where id=p.id and tenant_id=agency returning * into p;
   if not found then raise exception 'Reservation unchanged'; end if;
   update public.applications set status=target,updated_at=stamp,history=history ||
-    jsonb_build_array(jsonb_build_object('at',stamp,'by',auth.uid(),'from','Scheduled','to',target,'assignmentId',p.id,
+    jsonb_build_array(jsonb_build_object('at',stamp,'by',auth.uid(),'zone',last_event->>'zone','endDate',p.end_date,'from',a.status,'to',target,'assignmentId',p.id,
       'note',reason,'seen',seen,'cleared',cleared)) where id=application and tenant_id=agency returning * into a;
   if not found then raise exception 'Application unchanged'; end if;
   return jsonb_build_object('status',a.status,'application_id',a.id,'assignment_id',p.id,'updated_at',a.updated_at,'history',a.history);

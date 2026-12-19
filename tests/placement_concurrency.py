@@ -156,6 +156,13 @@ try:
     assert started==change(two,second) and started['status']=='Active Assignment'
     assert db.execute("select count(*) from assignments where status='Active'").fetchone()==(1,)
     assert db.execute("select status from applications where id=3").fetchone()==('Scheduled',)
+    refuses('Reason required',one,started,'End','',False)
+    ended=change(one,started,'End','Order complete',False)
+    assert ended==change(two,started,'End','Order complete',False)
+    assert ended['status']=='Assignment Ended' and ended['history'][-1]['endDate']
+    assert db.execute("select status,end_date=(now() at time zone 'America/Chicago')::date from assignments where job_id=2").fetchone()==('Ended',True)
+    assert db.execute("select count(*) from assignments where status='Scheduled'").fetchone()==(1,)
+    print('PASS end date, replay and independent assignment')
     print('PASS scopes, rollback, duplicate replay, last seat contention, early start, clearance, cancel, rebook, start')
 
 finally:
