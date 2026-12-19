@@ -65,9 +65,9 @@ try:
     denied(one,'Order unavailable')
     db.execute("update jobs set status='Open' where id=1")
     denied(one,'Incomplete')
-    def review(c,n=1,rev=0,site=True,through='2100-01-01'):
-        return c.execute("select placement_review(%s,md5(%s)::uuid,%s,%s,true,%s,%s)",
-          (n,'second' if n==3 else 'person',2 if n==2 else 1,rev,site,through)).fetchone()[0]
+    def review(c,n=1,rev=0,site=True,through='2100-01-01',other='2100-01-01'):
+        return c.execute("select placement_review(%s,md5(%s)::uuid,%s,%s,true,%s,null,jsonb_build_array(jsonb_build_object('label','Site','through',%s::text),jsonb_build_object('label','Badge','through',%s::text)))",
+          (n,'second' if n==3 else 'person',2 if n==2 else 1,rev,site,through,other)).fetchone()[0]
     for user in ['other','client']:
         try: review(staff(user))
         except psycopg.Error as exc: assert 'unavailable' in str(exc)
@@ -79,7 +79,11 @@ try:
     denied(one,'Incomplete',job=2)
     review(one,2,through='2020-01-06')
     denied(one,'Incomplete',job=2,past=True)
-    review(one,2,1)
+    assert review(one,2,1,other='')['through'] is None
+    denied(one,'Incomplete',job=2,past=True)
+    assert review(one,2,2,other='2020-01-02')['through']=='2020-01-02'
+    denied(one,'Incomplete',job=2,past=True)
+    review(one,2,3)
     review(two,3)
     db.execute("insert into worker_requirements values ('A',md5('person')::uuid,'Orientation',false)")
     denied(one,'Incomplete')
