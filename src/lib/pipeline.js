@@ -885,7 +885,7 @@ export async function reconcileAssignments() {
       const local = getAssignments();
       const match = local.find(d=>d.id===twin.id);
       if (match) {
-        Object.assign(match,{status:row.status,updatedAt:row.updatedAt});
+        Object.assign(match,{status:row.status,endDate:row.endDate,updatedAt:row.updatedAt});
         setAssignments(local);
       }
     }
@@ -1901,7 +1901,7 @@ export async function syncTimesheetToSupabase(demo) {
   }
 }
 
-function ensureDemoAssignment(mapped) {
+export function ensureDemoAssignment(mapped) {
   const rows = getAssignments();
   const bySupabase = rows.find((a) => String(a.supabaseAssignmentId) === String(mapped.id));
   if (bySupabase) return bySupabase.id;

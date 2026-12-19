@@ -15,7 +15,7 @@ import { useCapabilities } from '@/lib/capabilities';
 
 import QuickAddCandidate from '@/components/QuickAddCandidate.jsx';
 
-const FILTER_OPTIONS = ['All', 'Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Scheduled', 'Rejected', 'Active Assignment', 'Assignment Ended'];
+const FILTER_OPTIONS = ['All', 'Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Scheduled', 'No-show', 'Rejected', 'Active Assignment', 'Assignment Ended'];
 
 const STATUS_COLORS = {
   'Applied': 'bg-gray-100 text-gray-800',

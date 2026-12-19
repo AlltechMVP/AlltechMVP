@@ -6,7 +6,8 @@ import {
   uid, now, runTimesheetCompliance, applyTimesheetCompliance,
   fridayOfCurrentWeek,
 } from '@/utils/storage';
-import { syncTimesheetToSupabase, reconcileTimesheets } from '@/lib/pipeline';
+import {canReport,timeIssue} from '@/lib/workDates';
+import {fetchAssignments, syncTimesheetToSupabase, reconcileTimesheets } from '@/lib/pipeline';
 import { useToasts } from '@/components/ui/ToastProvider.jsx';
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -62,7 +63,7 @@ export default function TimesheetForm() {
 
   useEffect(() => {
     (async () => {
-      const allAssign = getAssignments().filter(a => a.status === 'Active');
+      const allAssign = getAssignments().filter(canReport);
       setAssignmentsList(allAssign);
 
       if (isEdit) {
@@ -156,6 +157,17 @@ export default function TimesheetForm() {
       return;
     }
 
+    if (['Submitted','Approved'].includes(newStatus)) {
+      try{
+        const saved=getAssignmentById(assignmentId);
+        const current=(await fetchAssignments()).find(a=>String(a.legacyId)===String(assignmentId) ||
+          (saved?.supabaseAssignmentId!=null && String(a.id)===String(saved.supabaseAssignmentId)));
+        const issue=timeIssue(current,weekDates,entries.map(e=>e.hours));
+        if(issue){addToast({type:'error',message:issue});return;}
+      }catch{
+        addToast({type:'error',message:'Unable to verify the work period. Save as draft and retry.'});return;
+      }
+    }
     if (newStatus === 'Submitted' && totalHours === 0) {
       addToast({ type: 'error', message: 'Cannot submit a timesheet with 0 total hours.' });
       return;

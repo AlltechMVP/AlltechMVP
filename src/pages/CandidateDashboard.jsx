@@ -19,6 +19,7 @@ const PHASE_BADGE = {
 };
 
 export default function CandidateDashboard() {
+  const [pastWork,setPastWork]=useState(false);
   const [phase, setPhase] = useState(null);
   const [demoId, setDemoId] = useState(null);
   // Slice 3: the Supabase candidate uuid (for the onboarding checklist).
@@ -57,18 +58,30 @@ export default function CandidateDashboard() {
       } catch {
         // Unresolved identity reads as Applicant.
       }
+      let next=getPortalPhase(resolvedId);
+      if(resolvedUuid){
+        const [apps,work]=await Promise.all([
+          supabase.from('applications').select('status').eq('candidate_id',resolvedUuid),
+          supabase.from('assignments').select('status,end_date').eq('candidate_id',resolvedUuid)
+        ]).catch(()=>[{},{}]);
+        if(!mounted)return;
+        if(work.data){
+          setPastWork(work.data.some(a=>a.status==='Ended'&&a.end_date));
+          next=work.data.some(a=>a.status==='Active')?'Active Employee':'Applicant';
+        }
+        if(next!=='Active Employee' && apps.data?.some(a=>['Hired','Scheduled'].includes(a.status))) next='Onboarding';
+      }
       if (mounted) {
         setDemoId(resolvedId);
         setPersonUuid(resolvedUuid);
-        setPhase(getPortalPhase(resolvedId));
+        setPhase(next);
       }
     })();
     return () => { mounted = false; };
   }, []);
 
-  // Slice 3: the onboarding checklist. Shown once the person holds an
-  // Active assignment (Onboarding or Active Employee phase — the
-  // assignment initiates onboarding). Rows are created on first view
+  // Open the checklist at hire so worker tasks can precede reservation.
+  // Rows are created on first view
   // for any enabled task that lacks one; checking a box records
   // completion (V1 records completion only — nothing is filed).
   useEffect(() => {
@@ -134,10 +147,10 @@ export default function CandidateDashboard() {
           <p className="text-gray-600">See the jobs you have applied to</p>
         </Link>
 
-        {phase === 'Active Employee' && (
+        {(phase === 'Active Employee'||pastWork) && (
           <Link to="/timekeeping/entry" className="bg-white rounded-lg shadow p-6 hover:shadow-lg transition">
             <h3 className="text-lg font-semibold mb-2">Enter Time</h3>
-            <p className="text-gray-600">Submit your hours</p>
+            <p className="text-gray-600">Report hours for eligible work dates</p>
           </Link>
         )}
       </div>

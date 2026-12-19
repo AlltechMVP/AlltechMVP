@@ -166,7 +166,7 @@ export default function CandidateDetail() {
 
         {hasActiveAssignment && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm text-amber-800">
-            Candidate has an active assignment — pipeline actions disabled.
+            Active assignment · review work dates before closing.
           </div>
         )}
 
@@ -178,7 +178,7 @@ export default function CandidateDetail() {
 
         <ApplicationActions key={candidate.id} row={candidate} refresh={load} />
 
-        {allowed.length === 0 && status !== 'Scheduled' && !hasActiveAssignment && (
+        {allowed.length === 0 && !['Scheduled','No-show'].includes(status) && !hasActiveAssignment && (
           <p className="text-sm text-gray-400 italic">No pipeline actions available for this status.</p>
         )}
 
@@ -198,6 +198,8 @@ export default function CandidateDetail() {
                       <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[h.to] || 'bg-gray-100'}`}>{h.to}</span>
                     </div>
                     {h.interviewAt && <p>Interview · {new Date(h.interviewAt).toLocaleString()} · Follow up {new Date(h.followUpAt).toLocaleString()}</p>}
+                    {h.replaces && <p>Replacement for absence #{h.replaces}</p>}
+                    {h.endDate && <p>Last work date · {h.endDate} · {h.zone}</p>}
                     {h.previousDecision && <p>Previous client decision · {h.previousDecision}</p>}
                     {h.note && <p className="text-gray-600 mt-1 text-xs">Note: {h.note}</p>}
                     <p className="text-gray-400 text-xs mt-0.5">{new Date(h.at).toLocaleString()} by {h.by}</p>

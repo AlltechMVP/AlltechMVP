@@ -5,7 +5,7 @@ import { fetchAssignments, reconcileAssignments, isRlsDenied } from '@/lib/pipel
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied, Loader } from '@/components/ui';
 
-const STATUS_OPTIONS = ['All', 'Scheduled', 'Cancelled', 'Active', 'Ended', 'On Hold'];
+const STATUS_OPTIONS = ['All', 'Scheduled', 'No-show', 'Cancelled', 'Active', 'Ended', 'On Hold'];
 
 // Slice 2 (thin): the assignments list reads Supabase (shared across
 // sessions) with a demo-store fallback when Supabase is unreachable.
@@ -30,6 +30,7 @@ function toRow(a) {
     candidateStatus: a.status === "Scheduled" ? "Scheduled" : a.status === "Active" ? "Active Assignment" : a.candidateStatus,
     job: a.jobTitle,
     startDate: a.startDate || '-',
+    endDate: a.endDate || '—',
     status: a.status,
     payRate: a.payRate != null ? `$${a.payRate}` : '-',
     billRate: a.billRate != null ? `$${a.billRate}` : '-',
@@ -49,6 +50,7 @@ function mapDemoRow(a) {
     candidateStatus: a.status === "Scheduled" ? "Scheduled" : a.status === "Active" ? "Active Assignment" : cand?.status || '-',
     job: job?.title || a.jobId,
     startDate: a.startDate || '-',
+    endDate: a.endDate || '—',
     status: a.status,
     payRate: a.payRate != null ? `$${a.payRate}` : '-',
     billRate: a.billRate != null ? `$${a.billRate}` : '-',
@@ -134,6 +136,7 @@ export default function AssignmentsList() {
     )},
     { key: 'job', header: 'Job' },
     { key: 'startDate', header: 'Start Date' },
+    { key: 'endDate', header: 'Last work date' },
     { key: 'status', header: 'Status', render: (v) => (
       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
         v === 'Active' ? 'bg-green-100 text-green-800' :

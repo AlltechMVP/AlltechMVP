@@ -1,3 +1,4 @@
+import {blockers,siteDate} from '../lib/readiness';
 import {coverage} from '../lib/placement';
 // Browser-only review client. No imports of a network client or remote credentials.
 import { seedIfMissing, getCandidates, getJobs, getClients, getAssignments, getTimesheets } from '../utils/storage';
@@ -103,7 +104,28 @@ function from(table){
   }
   return q;
 }
+function readiness(db,a){
+  const missing=db.onboarding_task_defs.filter(t=>t.enabled && !db.onboarding_tasks.some(r=>
+    r.task_key===t.task_key && r.candidate_id===a.candidate_id && r.done===true)).map(t=>t.label);
+  return {application:a.id,revision:0,packet:false,site:false,...a.reviews?.at(-1),missing};
+}
 async function rpc(name,args={}){
+  if(name==='placement_review' && account==='admin'){
+    const run=()=>{
+      const db=read();
+      const a=db.applications.find(r=>r.id===args.application&&r.job_id===args.job&&r.candidate_id===args.person);
+      if(!a||!['Hired','Scheduled'].includes(a.status)) return fail('Unavailable');
+      const saved=readiness(db,a);
+      if(args.revision!==null){
+        if(args.revision!==saved.revision) return fail('Stale');
+        a.reviews=[...(a.reviews||[]),{packet:args.packet===true,site:args.site===true,
+          through:args.valid_until,revision:saved.revision+1,at:now(),by:user.email}];
+        persist(db);
+      }
+      return result(readiness(db,a));
+    };
+    return navigator.locks ? navigator.locks.request('review-placement',run) : run();
+  }
   if (['place_hired_application','change_scheduled_placement'].includes(name) && account==='admin') {
     const execute = () => {
       const db=read();
@@ -120,35 +142,51 @@ async function rpc(name,args={}){
         saved=db.assignments.find(r=>['Active','Scheduled'].includes(r.status)&&r.job_id===a.job_id&&r.candidate_id===a.candidate_id);
         if(saved){
           if(a.status!=='Scheduled'||saved.id!==latest?.assignmentId||latest.seen!==args.seen||
-            saved.start_date!==args.starts||latest.instant!==args.instant||latest.zone!==args.zone||
+            (saved.replaces??null)!==args.replaces||saved.start_date!==args.starts||latest.instant!==args.instant||latest.zone!==args.zone||
             saved.pay_rate!==args.pay||saved.bill_rate!==args.bill) return fail('Conflict');
           return receipt(saved.id);
         }
         if(a.status!=='Hired'||a.updated_at!==args.seen||a.client_decision==='Rejected'||job.status!=='Open') return fail('Stale');
+        if(blockers(readiness(db,a),[args.starts,siteDate(args.zone)].sort().at(-1)).length) return fail('Incomplete');
+        if(args.replaces!==null){
+          const source=db.assignments.find(r=>r.id===args.replaces && r.job_id===a.job_id &&
+            r.tenant_id===tenant && r.status==='No-show' && r.candidate_id!==a.candidate_id);
+          if(!source || db.assignments.some(r=>r.replaces===source.id && r.status!=='Cancelled'))
+            return fail('Replacement unavailable');
+        }
         if(!(coverage(job,db.assignments).available>0)) return fail('Full');
         to='Scheduled';
         saved={id:Math.max(0,...db.assignments.map(r=>r.id))+1,legacy_id:'placement-'+a.id+'-'+crypto.randomUUID(),
-          candidate_id:a.candidate_id,job_id:a.job_id,tenant_id:tenant,start_date:args.starts,
+          candidate_id:a.candidate_id,job_id:a.job_id,tenant_id:tenant,replaces:args.replaces,start_date:args.starts,
           pay_rate:args.pay,bill_rate:args.bill,status:to,updated_at:at};
         db.assignments.push(saved);
-        extra={instant:args.instant,zone:args.zone,cleared:true};
+        extra={replaces:args.replaces,instant:args.instant,zone:args.zone,cleared:true};
       }else{
-        const cancel=args.operation==='CancelSeat';
+        const ending=args.operation==='End';
+        const absent=args.operation==='NoShow';
+        const cancel=ending||absent||args.operation==='CancelSeat';
         if(!cancel && args.operation!=='Start') return fail('Invalid action');
         saved=db.assignments.find(r=>r.id===args.reservation&&r.candidate_id===a.candidate_id&&r.job_id===a.job_id);
         if(!saved||latest?.assignmentId!==saved.id) return fail('Missing reservation');
-        to=cancel?'Hired':'Active Assignment';
+        to=ending?'Assignment Ended':absent?'No-show':cancel?'Hired':'Active Assignment';
         if(latest.seen===args.seen && a.status===to && latest.note===args.reason && latest.cleared===args.cleared)
           return receipt(saved.id);
-        if(a.updated_at!==args.seen||saved.status!=='Scheduled'||a.status!=='Scheduled') return fail('Stale');
+        if(a.updated_at!==args.seen||saved.status!==(ending?'Active':'Scheduled')||a.status!==(ending?'Active Assignment':'Scheduled')) return fail('Stale');
         if(cancel && !args.reason?.trim()) return fail('Reason required');
+        if(absent && !(Date.parse(at)>=Date.parse(latest.instant))) return fail('Too early');
         if(!cancel){
+          if(blockers(readiness(db,a),siteDate(latest.zone)).length) return fail('Incomplete');
           if(!args.cleared||!latest.cleared||job.status!=='Open'||a.client_decision==='Rejected') return fail('Not cleared');
           if(!(Date.parse(at)>=Date.parse(latest.instant))) return fail('Too early');
         }
-        saved.status=cancel?'Cancelled':'Active';
+        if(ending){
+          if(!latest.zone) return fail('Missing site time zone');
+          saved.end_date=siteDate(latest.zone);
+          if(saved.end_date<saved.start_date) return fail('Invalid end date');
+        }
+        saved.status=ending?'Ended':absent?'No-show':cancel?'Cancelled':'Active';
         saved.updated_at=at;
-        extra={note:args.reason,cleared:args.cleared};
+        extra={zone:latest.zone,endDate:saved.end_date,note:args.reason,cleared:args.cleared};
       }
       a.history=[...(a.history||[]),{at,by:user.email,from:a.status,to,assignmentId:saved.id,seen:args.seen,...extra}];
       a.status=to;

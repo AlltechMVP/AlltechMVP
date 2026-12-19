@@ -45,10 +45,10 @@ try:
         c.execute("select set_config('fixture.user',%s,false)",(user,))
         c.execute("set statement_timeout='5s'")
         return c
-    def place(c,rate=20,job=1,seen='2026-12-01Z',second=False,cleared=True,past=False):
+    def place(c,rate=20,job=1,seen='2026-12-01Z',second=False,cleared=True,past=False,replaces=None):
         day='2020-01-06' if past else '2099-01-05'
-        return c.execute('''select place_hired_application(%s,md5(%s)::uuid,%s,%s,%s,%s,30,%s,'America/Chicago',%s)''',
-            (3 if second else job,'second' if second else 'person',job,seen,day,rate,day+' 07:00-06',cleared)).fetchone()[0]
+        return c.execute('''select place_hired_application(%s,md5(%s)::uuid,%s,%s,%s,%s,30,%s,'America/Chicago',%s,%s)''',
+            (3 if second else job,'second' if second else 'person',job,seen,day,rate,day+' 07:00-06',cleared,replaces)).fetchone()[0]
     def denied(c,reason,**kw):
         try:
             place(c,**kw)
@@ -64,6 +64,26 @@ try:
     db.execute("update jobs set status='Closed' where id=1")
     denied(one,'Order unavailable')
     db.execute("update jobs set status='Open' where id=1")
+    denied(one,'Incomplete')
+    def review(c,n=1,rev=0,site=True,through='2100-01-01'):
+        return c.execute("select placement_review(%s,md5(%s)::uuid,%s,%s,true,%s,%s)",
+          (n,'second' if n==3 else 'person',2 if n==2 else 1,rev,site,through)).fetchone()[0]
+    for user in ['other','client']:
+        try: review(staff(user))
+        except psycopg.Error as exc: assert 'unavailable' in str(exc)
+        else: raise AssertionError('unexpected review access')
+    assert review(one)['revision']==1
+    try: review(two)
+    except psycopg.Error as exc: assert 'Stale' in str(exc)
+    else: raise AssertionError('stale review')
+    denied(one,'Incomplete',job=2)
+    review(one,2,through='2020-01-06')
+    denied(one,'Incomplete',job=2,past=True)
+    review(one,2,1)
+    review(two,3)
+    db.execute("insert into worker_requirements values ('A',md5('person')::uuid,'Orientation',false)")
+    denied(one,'Incomplete')
+    db.execute("update worker_requirements set done=true")
     db.execute("""create function block_change() returns trigger language plpgsql as $$
         begin raise exception 'forced rollback'; end $$;
         create trigger stop before update on applications for each row execute function block_change()""")
@@ -96,6 +116,11 @@ try:
             assert msg in str(err),err
             return
         raise AssertionError('unexpected transition')
+    review(one,1,1,False)
+    refuses('Incomplete',one,first)
+    review(one,1,2,through='2020-01-01')
+    refuses('Incomplete',one,first)
+    review(one,1,3)
     refuses('Too early',one,first)
     refuses('access',staff('client'),first)
     refuses('unavailable',staff('other'),first)
@@ -109,12 +134,35 @@ try:
     contend(denied,two,'Full',second=True)
     assert db.execute("select count(*) filter(where status='Scheduled'),count(*) filter(where status='Active') from assignments").fetchone()==(1,0)
     refuses('Wrong reservation',one,first,'CancelSeat','Changed start',False)
+    refuses('Too early',one,reserved,'NoShow','Site checked',False)
+    released=change(two,reserved,'CancelSeat','Move date',False)
+    due=place(one,seen=released['updated_at'],past=True)
+    refuses('Reason required',two,due,'NoShow','  ',False)
+    one.execute('begin')
+    absent=change(one,due,'NoShow','Site checked',False)
+    contend(refuses,'Stale',two,due)
+    assert absent==change(two,due,'NoShow','Site checked',False)
+    assert absent['status']=='No-show'
+    assert db.execute("select count(*) from assignments where job_id=1 and status in ('Scheduled','Active')").fetchone()==(0,)
+    denied(one,'Replacement unavailable',job=2,replaces=absent['assignment_id'])
+    denied(two,'Replacement unavailable',second=True,replaces=cancel['assignment_id'])
+    replacement=place(two,second=True,replaces=absent['assignment_id'])
+    assert replacement['history'][-1]['replaces']==absent['assignment_id']
+    assert place(two,second=True,replaces=absent['assignment_id'])==replacement
+    assert db.execute("select status from applications where id=1").fetchone()==('No-show',)
     second=place(two,job=2,past=True)
     refuses('Not cleared',one,second,cleared=False)
     started=change(two,second)
     assert started==change(two,second) and started['status']=='Active Assignment'
     assert db.execute("select count(*) from assignments where status='Active'").fetchone()==(1,)
-    assert db.execute("select status from applications where id=3").fetchone()==('Hired',)
+    assert db.execute("select status from applications where id=3").fetchone()==('Scheduled',)
+    refuses('Reason required',one,started,'End','',False)
+    ended=change(one,started,'End','Order complete',False)
+    assert ended==change(two,started,'End','Order complete',False)
+    assert ended['status']=='Assignment Ended' and ended['history'][-1]['endDate']
+    assert db.execute("select status,end_date=(now() at time zone 'America/Chicago')::date from assignments where job_id=2").fetchone()==('Ended',True)
+    assert db.execute("select count(*) from assignments where status='Scheduled'").fetchone()==(1,)
+    print('PASS end date, replay and independent assignment')
     print('PASS scopes, rollback, duplicate replay, last seat contention, early start, clearance, cancel, rebook, start')
 
 finally:

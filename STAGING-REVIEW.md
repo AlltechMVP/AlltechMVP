@@ -1,6 +1,6 @@
 # Alltech review environment
 
-Based on Phase 2 through 4D, revision eb742a6. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
+Based on Phase 2 through 9, revision a5c1562. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
 
 ## How to review
 
@@ -18,8 +18,10 @@ App records are synthetic and browser-local. Use a fresh browser profile or priv
 
 Keep the review overlay separate from product changes. Compare future candidate revisions against the reviewed base, reapply this overlay, inspect changes for new network clients and dependencies, and run the build and browser checks before advancing staging-review. Verify main and demo did not move. Retain the last passing preview as a rollback point. For shared QA, provision a dedicated database with its own synthetic users, validate environment bindings and policies, and replay multi-account tests first.
 
-## 4D recruiting review
+## Batches 5–9
 
-Open Candidate Pipeline, find James Wilson on QA Analyst, then submit to the client. Schedule an interview and a later recruiter follow-up. Refresh and reschedule, mark hired and schedule the assignment. Verify the candidate history and the Assignments list. This simulation sends no messages or invitations and the review client is not a multi-user permission test.
+Use a fresh browser profile. In Pipeline submit James Wilson on QA Analyst, then mark hired. Expand onboarding, confirm both synthetic checks, set the earliest valid-through date and save. Try scheduling beyond expiry, renew the review and retry. Set a site start time already past for the no-show test. Confirm absence with a reason. The order regains its seat once.
 
-Use a fresh profile to avoid legacy placements. Choose a future Chicago start and acknowledge simulated clearance. Confirm the order shows one reserved seat, zero active and two available. Try starting early. Cancel with a reason, then check that all three seats are available. Reschedule with a past start and confirm arrival. The order should now show one active and two available. This preview counts seats per order, uses the browser clock, and relies on staff attestation. It does not automatically verify onboarding, hold uncleared seats or backfill older placements. New starts go through the pipeline.
+Reopen David Kim on QA Analyst, submit and hire. Review him separately. When scheduling, choose James's absence from Replacement for. Confirm the start after it is due. End the assignment and verify order coverage, assignment dates and both histories. No automatic worker notification. Scheduled work does not establish attendance.
+
+These prototype checks use staff-entered dates and synthetic requirements. The preview staff and client views do not test independent worker authentication. SQL under tests is disposable only. Verify worker task mapping, policy enforcement and timesheet writes with distinct accounts before any shared rollout.

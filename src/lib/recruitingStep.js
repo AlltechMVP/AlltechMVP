@@ -65,8 +65,10 @@ export async function place(db, row, fields) {
   const instant=siteInstant(fields.start,fields.time,fields.zone);
   const { data, error } = await db.rpc('place_hired_application', {
     application: row.id, person: row.candidateId, job: row.jobId, seen: row.updatedAt,
-    starts: fields.start, instant, zone:fields.zone, cleared:true, pay: Number(fields.pay), bill: Number(fields.bill),
+    replaces:fields.replaces?Number(fields.replaces):null, starts: fields.start, instant, zone:fields.zone, cleared:true, pay: Number(fields.pay), bill: Number(fields.bill),
   });
+  if(error?.message==='Incomplete') throw Error('Complete and save the onboarding review for this order first.');
+  if(error?.message==='Replacement unavailable') throw Error('That absence is no longer available. Refresh this order.');
   if(error?.message==='Full') throw Error('Order full · 0 seats available. Refresh to see current coverage.');
   if (error || data?.status!=='Scheduled' || !data?.assignment_id || data.application_id !== row.id)
     throw Error('Placement unconfirmed. Check the order and existing assignments before retrying.');
