@@ -160,6 +160,8 @@ try:
     assert started==change(two,second) and started['status']=='Active Assignment'
     assert db.execute("select count(*) from assignments where status='Active'").fetchone()==(1,)
     assert db.execute("select status from applications where id=3").fetchone()==('Scheduled',)
+    assert review(one,2,4,through='2020-01-01')['revision']==5
+    assert db.execute("select status from applications where id=2").fetchone()==('Active Assignment',)
     refuses('Reason required',one,started,'End','',False)
     ended=change(one,started,'End','Order complete',False)
     assert ended==change(two,started,'End','Order complete',False)

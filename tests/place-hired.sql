@@ -17,7 +17,7 @@ declare a public.applications%rowtype; r jsonb; missing jsonb;
 begin
   select x.* into a from public.applications x join public.profiles u on x.tenant_id=u.tenant_id
     where u.id=auth.uid() and u.role in ('admin','admin_assistant','ceo','cfo','director','branch-manager','sales-rep','sales-manager','recruiter','backoffice')
-    and x.id=application and x.job_id=job and x.candidate_id=person and x.status in ('Hired','Scheduled') for update of x;
+    and x.id=application and x.job_id=job and x.candidate_id=person and x.status in ('Hired','Scheduled','Active Assignment') for update of x;
   if not found then raise exception 'Review unavailable'; end if;
   if revision is not null then
     if revision<>jsonb_array_length(a.reviews) then raise exception 'Stale review'; end if;

@@ -1,7 +1,7 @@
 import {documents} from '@/lib/documents';
 import React,{useEffect,useState} from 'react';
 import {supabase} from '@/lib/supabase';
-import {checks,blockers,review,expiry,siteDate} from '@/lib/readiness';
+import {checks,blockers,review,expiry,requirementDay} from '@/lib/readiness';
 
 export default function Readiness({row}) {
   const [saved,setSaved]=useState(null);
@@ -21,6 +21,7 @@ export default function Readiness({row}) {
     try {
       const r=await review(supabase,row,draft);
       setSaved(r);setDraft(r);setError('');
+      window.dispatchEvent(new Event('placement-reviewed'));
     } catch(e){setError(e.message);}
     finally{setBusy(false);}
   }
@@ -28,9 +29,8 @@ export default function Readiness({row}) {
   function change(i,patch){
     setDraft({...draft,documents:items.map((d,n)=>n===i?{...d,...patch}:d)});
   }
-  const booking=row.status==='Scheduled' && row.history?.at(-1);
-  const today=siteDate(booking?.zone||'UTC');
-  const required=booking?.instant ? [today,siteDate(booking.zone,new Date(booking.instant))].sort().at(-1) : today;
+  const booking=row.history?.at(-1);
+  const required=requirementDay(row);
   const missing=blockers(saved,required);
   const notice=expiry(saved,required);
   return <details className="rounded-lg border border-slate-200 p-2 min-w-48">

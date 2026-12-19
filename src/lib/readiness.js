@@ -33,3 +33,20 @@ export async function review(db,row,entry=null) {
     throw Error('Review unavailable or changed. Reload before continuing.');
   return data;
 }
+
+export function requirementDay(row,now=new Date()){
+  const event=row.history?.at(-1);
+  const today=siteDate(event?.zone||'UTC',now);
+  if(row.status!=='Scheduled'||!event?.instant||!event.zone)return today;
+  return [today,siteDate(event.zone,new Date(event.instant))].sort().at(-1);
+}
+export function renewalItems(row,record,now=new Date()){
+  const day=requirementDay(row,now);
+  if(!record)return [{label:'Review unavailable',level:0,day}];
+  const gaps=blockers(record).map(label=>({label,level:0,day}));
+  for(const d of documents(record)){
+    const note=expiry(d,day);
+    if(note) gaps.push({label:d.label+' · '+note,through:d.through,level:note==='Renew soon'?1:0,day});
+  }
+  return gaps;
+}
