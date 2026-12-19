@@ -168,6 +168,8 @@ try:
     assert ended['status']=='Assignment Ended' and ended['history'][-1]['endDate']
     assert db.execute("select status,end_date=(now() at time zone 'America/Chicago')::date from assignments where job_id=2").fetchone()==('Ended',True)
     assert db.execute("select count(*) from assignments where status='Scheduled'").fetchone()==(1,)
+    import intake_cases
+    intake_cases.run(db,staff)
     print('PASS end date, replay and independent assignment')
     print('PASS scopes, rollback, duplicate replay, last seat contention, early start, clearance, cancel, rebook, start')
 

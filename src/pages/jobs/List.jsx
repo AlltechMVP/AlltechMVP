@@ -1,21 +1,18 @@
+import ApplyForm from '@/components/ApplyForm.jsx';
 import React, { useState, useEffect, useMemo } from 'react';
 import { coverage } from '@/lib/placement';
 import { Link } from 'react-router-dom';
-import { getJobs, getCandidates, applyToJob } from '@/utils/storage';
+import { getJobs, getCandidates } from '@/utils/storage';
 import {
-  fetchAssignments, fetchJobs, fetchApplications, fetchAppliedJobIds, syncCandidateToSupabase,
+  fetchAssignments, fetchJobs, fetchApplications, fetchAppliedJobIds,
   reconcilePipeline, isRlsDenied,
 } from '@/lib/pipeline';
 import { useAuth } from '@/context/AuthContext.jsx';
-import { useToasts } from '@/components/ui/ToastProvider.jsx';
 import { useCapabilities } from '@/lib/capabilities';
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied, Loader } from '@/components/ui';
 
-// Slice 1 (thin): jobs + applications read from Supabase (shared across
-// sessions) with a demo-store fallback when Supabase is unreachable, so a
-// sales presentation never breaks on wifi. Writes still go to the demo
-// store as today, then sync to Supabase (best-effort, fire-and-forget).
+// Applications require a server receipt even when the job list is cached.
 export default function JobsList() {
   const [seats,setSeats] = useState(null);
   const [jobs, setJobs] = useState([]);
@@ -25,15 +22,13 @@ export default function JobsList() {
   const [loading, setLoading] = useState(true);
   const [appliedJobIds, setAppliedJobIds] = useState([]);
   const [applyingJob, setApplyingJob] = useState(null);
-  const [form, setForm] = useState({ name: '', email: '', phone: '' });
-  const [formError, setFormError] = useState('');
+  const [receipt,setReceipt]=useState(null);
   const [usingFallback, setUsingFallback] = useState(false);
   // Slice 7: an RLS denial is not an outage — show the denied state and
   // never fall back to the unscoped demo store.
   const [denied, setDenied] = useState(false);
   const { session } = useAuth();
   const { hasCapability } = useCapabilities();
-  const { addToast } = useToasts();
 
   const userEmail = session?.user?.email || '';
   const userName = session?.user?.user_metadata?.full_name || session?.user?.user_metadata?.name || '';
@@ -101,33 +96,14 @@ export default function JobsList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userEmail]);
 
-  const openApply = (job) => {
+  const openApply = job => {
+    setReceipt(null);
     setApplyingJob(job);
-    setForm({ name: userName, email: userEmail, phone: '' });
-    setFormError('');
+    window.scrollTo(0,0);
   };
-
-  const submitApply = (e) => {
-    e.preventDefault();
-    if (!form.name.trim() || !form.email.trim()) {
-      setFormError('Name and email are required to apply.');
-      return;
-    }
-    const result = applyToJob(applyingJob.id, form, userEmail || form.email);
-    if (!result) {
-      addToast({ message: 'Could not submit the application. Please try again.', kind: 'error' });
-      return;
-    }
-    if (!result.alreadyApplied) {
-      addToast({ message: 'Application submitted — you are now in the recruiter pipeline as Applied.', kind: 'success' });
-      // Sync the new demo row to Supabase (shared pipeline); never blocks the toast.
-      syncCandidateToSupabase(result.candidate)
-        .then(() => refreshApplications(userEmail))
-        .catch(() => {});
-    } else {
-      addToast({ message: 'You already applied to this job.', kind: 'success' });
-    }
-    setAppliedJobIds((prev) => (prev.includes(String(applyingJob.id)) ? prev : [...prev, String(applyingJob.id)]));
+  const received = result => {
+    setReceipt(result);
+    setAppliedJobIds(prev=>[...new Set([...prev,String(result.job)])]);
     setApplyingJob(null);
   };
 
@@ -165,16 +141,11 @@ export default function JobsList() {
     { key: 'id', header: '', render: (_, row) => (
       <span className="flex gap-3 items-center whitespace-nowrap">
         <Link to={`/jobs/${row.id}/candidates`} className="text-blue-600 hover:underline text-xs font-medium">View Candidates</Link>
-        {appliedJobIds.includes(String(row.id)) ? (
-          <span className="text-green-700 text-xs font-medium">Applied ✓</span>
-        ) : (
-          <button
-            onClick={() => openApply(jobs.find((j) => String(j.id) === String(row.id)))}
-            className="bg-green-600 hover:bg-green-700 text-white px-3 py-1 rounded text-xs font-medium"
-          >
-            Apply
-          </button>
-        )}
+        {row.status==='Open' && <button
+          onClick={() => openApply(jobs.find(j=>String(j.id)===String(row.id)))}
+          className="bg-green-600 text-white px-3 py-1 rounded text-xs font-medium">
+          {appliedJobIds.includes(String(row.id))?'Submit update':'Apply'}
+        </button>}
       </span>
     )},
   ];
@@ -204,52 +175,15 @@ export default function JobsList() {
 
       {usingFallback && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">
-          Showing local demo data — the shared pipeline is unreachable right now. Changes here will sync when it comes back.
+          Showing local demo data — the shared pipeline is unreachable right now. Submissions require a confirmed connection.
         </p>
       )}
 
-      {applyingJob && (
-        <form onSubmit={submitApply} className="mb-6 border rounded-lg bg-white shadow-sm p-4">
-          <h2 className="text-base font-semibold mb-1">Apply to {applyingJob.title}</h2>
-          <p className="text-sm text-gray-600 mb-3">{applyingJob.client_name || ''}{applyingJob.location ? ` · ${applyingJob.location}` : ''}</p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <label className="block">
-              <span className="text-xs font-medium text-gray-700">Full name</span>
-              <input
-                type="text"
-                required
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="mt-1 w-full px-3 py-2 border rounded-lg text-sm"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs font-medium text-gray-700">Email</span>
-              <input
-                type="email"
-                required
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="mt-1 w-full px-3 py-2 border rounded-lg text-sm"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs font-medium text-gray-700">Phone (optional)</span>
-              <input
-                type="tel"
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                className="mt-1 w-full px-3 py-2 border rounded-lg text-sm"
-              />
-            </label>
-          </div>
-          {formError && <p className="text-red-600 text-sm mt-2">{formError}</p>}
-          <div className="flex gap-2 mt-4">
-            <button type="submit" className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-medium">Submit application</button>
-            <button type="button" onClick={() => setApplyingJob(null)} className="bg-gray-100 hover:bg-gray-200 px-4 py-2 rounded-lg text-sm font-medium">Cancel</button>
-          </div>
-        </form>
-      )}
+      {receipt && <p role="status" className="mb-4 rounded bg-green-50 p-3 text-green-900">
+        Received for recruiter review · Receipt {String(receipt.id).slice(0,8)}
+      </p>}
+      {applyingJob && <ApplyForm key={applyingJob.id} job={applyingJob} name={userName} email={userEmail}
+        onSaved={received} onClose={()=>setApplyingJob(null)}/>}
 
       <DataTable columns={columns} rows={rows} pageSize={10} />
     </div>

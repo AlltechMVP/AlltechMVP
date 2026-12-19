@@ -1,20 +1,12 @@
+import ApplyForm from '@/components/ApplyForm.jsx';
 import React, { useState, useEffect, useMemo } from 'react';
-import { getJobs, getCandidates, applyToJob } from '@/utils/storage';
+import { getJobs, getCandidates } from '@/utils/storage';
 import {
-  fetchJobs, fetchAppliedJobIds, syncCandidateToSupabase,
+  fetchJobs, fetchAppliedJobIds,
   reconcilePipeline, isRlsDenied,
 } from '@/lib/pipeline';
 import { useAuth } from '@/context/AuthContext.jsx';
-import { useToasts } from '@/components/ui/ToastProvider.jsx';
 import { AccessDenied, Empty } from '@/components/ui';
-
-// ATS/CRM milestone (slice 6): the board reads the REAL open jobs from the
-// shared store (fetchJobs, demo fallback) and Apply routes through the SAME
-// application flow the recruiter pipeline uses (applyToJob) — a signed-in
-// candidate's application appears on the correct order in
-// /jobs/:jobId/candidates. Applied jobs show "Applied ✓" and refuse
-// duplicates. The old static ../data/openJobs mock and the alert() stub
-// are gone.
 
 function splitRequirements(text) {
   if (!text) return [];
@@ -23,14 +15,12 @@ function splitRequirements(text) {
 
 export default function CandidateJobBoard() {
   const { session } = useAuth();
-  const { addToast } = useToasts();
   const [jobs, setJobs] = useState([]);
   const [appliedJobIds, setAppliedJobIds] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [applyingJob, setApplyingJob] = useState(null);
-  const [form, setForm] = useState({ name: '', email: '', phone: '' });
-  const [formError, setFormError] = useState('');
+  const [receipt,setReceipt]=useState(null);
   const [usingFallback, setUsingFallback] = useState(false);
   const [denied, setDenied] = useState(false);
 
@@ -86,54 +76,14 @@ export default function CandidateJobBoard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userEmail]);
 
-  const openApply = (job) => {
+  const openApply = job => {
+    setReceipt(null);
     setApplyingJob(job);
-    setForm({ name: userName, email: userEmail, phone: '' });
-    setFormError('');
+    window.scrollTo(0,0);
   };
-
-  const submitApply = async (e) => {
-    e.preventDefault();
-    if (!form.name.trim() || !form.email.trim()) {
-      setFormError('Name and email are required to apply.');
-      return;
-    }
-    const result = applyToJob(applyingJob.id, form, userEmail || form.email);
-    if (!result) {
-      addToast({ message: 'Could not submit the application. Please try again.', kind: 'error' });
-      return;
-    }
-    if (result.alreadyApplied) {
-      // A re-submit after a failed sync lands here (the application
-      // mirror already exists locally) — confirm the shared save again
-      // rather than assuming it shared.
-      const syncResult = await syncCandidateToSupabase(result.candidate);
-      if (syncResult === 'failed' || syncResult === 'skipped') {
-        addToast({ message: 'Your application is saved locally, but it could not be sent to the shared store. Your details are still here — try again.', kind: 'error' });
-        return;
-      }
-      addToast({ message: 'You already applied to this job.', kind: 'success' });
-      setAppliedJobIds((prev) => (prev.includes(String(applyingJob.id)) ? prev : [...prev, String(applyingJob.id)]));
-      setApplyingJob(null);
-      setSelectedJob(null);
-      return;
-    }
-    // Confirm the shared save before reporting success — the application
-    // is in the local store either way, but the recruiter pipeline only
-    // sees it once the sync lands. On failure the form stays open with
-    // the entered details intact so the user can retry.
-    const syncResult = await syncCandidateToSupabase(result.candidate);
-    if (syncResult === 'failed') {
-      addToast({ message: 'Your application is saved locally, but it could not be sent to the shared store. Your details are still here — try again.', kind: 'error' });
-      return;
-    }
-    if (syncResult === 'skipped') {
-      addToast({ message: 'Your application is saved locally. It will reach the recruiter pipeline once the order record syncs — your details are still here.', kind: 'error' });
-      return;
-    }
-    addToast({ message: 'Application submitted — you are now in the recruiter pipeline as Applied.', kind: 'success' });
-    refreshApplied(userEmail || form.email);
-    setAppliedJobIds((prev) => (prev.includes(String(applyingJob.id)) ? prev : [...prev, String(applyingJob.id)]));
+  const received = result => {
+    setReceipt(result);
+    setAppliedJobIds(prev=>[...new Set([...prev,String(result.job)])]);
     setApplyingJob(null);
     setSelectedJob(null);
   };
@@ -167,52 +117,15 @@ export default function CandidateJobBoard() {
 
       {usingFallback && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">
-          Showing local demo data — the shared job board is unreachable right now. Changes here will sync when it comes back.
+          Showing local demo data — the shared job board is unreachable right now. Submissions require a confirmed connection.
         </p>
       )}
 
-      {applyingJob && (
-        <form onSubmit={submitApply} className="mb-6 border rounded-lg bg-white shadow-sm p-4">
-          <h2 className="text-base font-semibold mb-1">Apply to {applyingJob.title}</h2>
-          <p className="text-sm text-gray-600 mb-3">{applyingJob.client_name || ''}{applyingJob.location ? ` · ${applyingJob.location}` : ''}</p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <label className="block">
-              <span className="text-xs font-medium text-gray-700">Full name</span>
-              <input
-                type="text"
-                required
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="mt-1 w-full px-3 py-2 border rounded-lg text-sm"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs font-medium text-gray-700">Email</span>
-              <input
-                type="email"
-                required
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="mt-1 w-full px-3 py-2 border rounded-lg text-sm"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs font-medium text-gray-700">Phone (optional)</span>
-              <input
-                type="tel"
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                className="mt-1 w-full px-3 py-2 border rounded-lg text-sm"
-              />
-            </label>
-          </div>
-          {formError && <p className="text-red-600 text-sm mt-2">{formError}</p>}
-          <div className="flex gap-2 mt-4">
-            <button type="submit" className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-medium">Submit application</button>
-            <button type="button" onClick={() => setApplyingJob(null)} className="bg-gray-100 hover:bg-gray-200 px-4 py-2 rounded-lg text-sm font-medium">Cancel</button>
-          </div>
-        </form>
-      )}
+      {receipt && <p role="status" className="mb-4 rounded bg-green-50 p-3 text-green-900">
+        Received for recruiter review · Receipt {String(receipt.id).slice(0,8)}
+      </p>}
+      {applyingJob && <ApplyForm key={applyingJob.id} job={applyingJob} name={userName} email={userEmail}
+        onSaved={received} onClose={()=>setApplyingJob(null)}/>}
 
       {filteredJobs.length === 0 ? (
         <Empty title="No open positions found" hint="Try a different search, or check back later." />
@@ -266,9 +179,9 @@ export default function CandidateJobBoard() {
                             : 'bg-blue-600 text-white hover:bg-blue-700'
                         }`}
                         onClick={() => openApply(job)}
-                        disabled={applied}
+                        
                       >
-                        {applied ? 'Applied ✓' : 'Apply Now'}
+                        {applied ? 'Submit update' : 'Apply Now'}
                       </button>
                     </div>
                   </div>
@@ -318,10 +231,10 @@ export default function CandidateJobBoard() {
                       ? 'bg-gray-100 text-gray-500'
                       : 'bg-blue-600 text-white hover:bg-blue-700'
                   }`}
-                  onClick={() => openApply(selectedJob)}
-                  disabled={appliedJobIds.includes(String(selectedJob.id))}
+                  onClick={() => {openApply(selectedJob);setSelectedJob(null);}}
+                  
                 >
-                  {appliedJobIds.includes(String(selectedJob.id)) ? 'Already Applied' : 'Apply Now'}
+                  {appliedJobIds.includes(String(selectedJob.id)) ? 'Submit update' : 'Apply Now'}
                 </button>
               </div>
             </div>
