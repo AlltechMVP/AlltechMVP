@@ -1,3 +1,4 @@
+import Replacement from './Replacement';
 import Readiness from './Readiness';
 import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -95,7 +96,9 @@ export default function ApplicationActions({ row, refresh }) {
     </p>}
     {row.status==='Scheduled' && Date.parse(latest?.instant)<=Date.now() &&
       <p className="font-medium text-amber-800">Start due · check arrival before releasing the seat</p>}
-    {row.status==='No-show' && <p>Seat released · {latest?.note}</p>}
+    {row.status==='No-show' && <p>Seat released · {latest?.note} · #{latest?.assignmentId}
+      <a className="block underline" href={'/jobs/'+row.jobId+'/candidates'}>Review candidates on this order</a></p>}
+    {latest?.replaces && <p>Replacement for absence #{latest.replaces}</p>}}
     {row.clientDecision && <p>Client · {row.clientDecision} {row.clientDecisionNote}</p>}
     {row.rejectedReason && <p>Reason · {row.rejectedReason}</p>}
     {row.status==='Interview' && latest?.interviewAt && <div>
@@ -123,6 +126,7 @@ export default function ApplicationActions({ row, refresh }) {
           </>}
           {action==='Submitted' && <p>Record this submission in Alltech. No external message will be sent.</p>}
           {action==='Place' && <>
+            <Replacement row={row} value={fields.replaces} onChange={replaces=>setFields({...fields,replaces})}/>
             {input('Start date','start','date')}
             {input('Site start time','time','time')}
             <label className="block text-sm">Site time zone

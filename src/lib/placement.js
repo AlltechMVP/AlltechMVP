@@ -39,3 +39,14 @@ export async function transition(db,row,action,fields) {
     throw Error('Change unconfirmed. Refresh the order before retrying.');
   return data;
 }
+
+// Link only to a confirmed absence on this order. A cancelled replacement releases the link.
+export function vacancies(rows,row){
+  const same=rows.filter(r=>String(r.jobId)===String(row.jobId));
+  const occupied=new Set(same.flatMap(r=>(r.history||[]).filter(e=>e.replaces &&
+    !(r.history||[]).some(x=>x.assignmentId===e.assignmentId && x.from==='Scheduled' && x.to==='Hired'))
+    .map(e=>String(e.replaces))));
+  return same.filter(r=>r.status==='No-show' && r.candidateId!==row.candidateId)
+    .map(r=>({name:r.name,id:r.history?.at(-1)?.assignmentId}))
+    .filter(r=>r.id && !occupied.has(String(r.id)));
+}

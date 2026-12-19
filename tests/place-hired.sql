@@ -33,9 +33,12 @@ begin
 end $$;
 revoke all on function public.placement_review(bigint,uuid,bigint,int,boolean,boolean,date) from public;
 grant execute on function public.placement_review(bigint,uuid,bigint,int,boolean,boolean,date) to authenticated;
+alter table public.assignments add column replaces_id bigint references public.assignments(id);
+create unique index one_replacement on public.assignments(tenant_id,replaces_id)
+  where replaces_id is not null and status<>'Cancelled';
 create unique index one_active_order_placement on public.assignments(tenant_id,candidate_id,job_id) where status in ('Active','Scheduled');
 create function public.place_hired_application(application bigint,person uuid,job bigint,seen timestamptz,
-  starts date,pay numeric,bill numeric,instant timestamptz,zone text,cleared boolean) returns jsonb language plpgsql security invoker set search_path='' as $$
+  starts date,pay numeric,bill numeric,instant timestamptz,zone text,cleared boolean,replaces bigint) returns jsonb language plpgsql security invoker set search_path='' as $$
 declare a public.applications%rowtype; p public.assignments%rowtype; agency text;
   stamp timestamptz; capacity int; token text := 'placement-'||application||'-'||extract(epoch from seen);
 begin
@@ -53,7 +56,7 @@ begin
   if not found then raise exception 'Application unavailable'; end if;
   select * into p from public.assignments where tenant_id=agency and job_id=job and candidate_id=person and status in ('Scheduled','Active') for update;
   if found then
-    if p.legacy_id is distinct from token or a.status is distinct from 'Scheduled' or p.status<>'Scheduled'
+    if p.replaces_id is distinct from replaces or p.legacy_id is distinct from token or a.status is distinct from 'Scheduled' or p.status<>'Scheduled'
       or (a.history->-1->>'instant')::timestamptz is distinct from instant or a.history->-1->>'zone' is distinct from zone
       or (p.start_date,p.pay_rate,p.bill_rate) is distinct from (starts,pay,bill) then raise exception 'Placement conflict'; end if;
   else
@@ -65,20 +68,24 @@ begin
       or coalesce((a.reviews->-1->>'through')::date,'-infinity'::date) < greatest(starts,(clock_timestamp() at time zone zone)::date)
       OR exists(select 1 from public.worker_requirements where tenant_id=agency and person_id=person and done is not true)
       then raise exception 'Incomplete'; end if;
+    if replaces is not null and (not exists(select 1 from public.assignments where id=replaces and tenant_id=agency
+      and job_id=job and candidate_id<>person and status='No-show') or
+      exists(select 1 from public.assignments where tenant_id=agency and replaces_id=replaces and status<>'Cancelled'))
+      then raise exception 'Replacement unavailable'; end if;
     if capacity is null or capacity <= (select count(*) from public.assignments where
       tenant_id=agency and job_id=job and status in ('Scheduled','Active')) then raise exception 'Full'; end if;
     stamp:=clock_timestamp();
-    insert into public.assignments(tenant_id,candidate_id,job_id,start_date,pay_rate,bill_rate,status,legacy_id,updated_at)
-      values(agency,person,job,starts,pay,bill,'Scheduled',token,stamp) returning * into p;
+    insert into public.assignments(tenant_id,candidate_id,job_id,start_date,pay_rate,bill_rate,status,legacy_id,updated_at,replaces_id)
+      values(agency,person,job,starts,pay,bill,'Scheduled',token,stamp,replaces) returning * into p;
     update public.applications set status='Scheduled',updated_at=stamp,history=coalesce(history,'[]'::jsonb)
-      || jsonb_build_array(jsonb_build_object('at',stamp,'by',auth.uid(),'from','Hired','to','Scheduled','assignmentId',p.id,'instant',instant,'zone',zone,'cleared',true,'seen',seen))
+      || jsonb_build_array(jsonb_build_object('at',stamp,'by',auth.uid(),'from','Hired','to','Scheduled','assignmentId',p.id,'replaces',replaces,'instant',instant,'zone',zone,'cleared',true,'seen',seen))
       where id=application and tenant_id=agency returning * into a;
     if not found then raise exception 'Placement not recorded'; end if;
   end if;
   return jsonb_build_object('status',a.status,'application_id',a.id,'assignment_id',p.id,'updated_at',a.updated_at,'history',a.history);
 end $$;
-revoke all on function public.place_hired_application(bigint,uuid,bigint,timestamptz,date,numeric,numeric,timestamptz,text,boolean) from public;
-grant execute on function public.place_hired_application(bigint,uuid,bigint,timestamptz,date,numeric,numeric,timestamptz,text,boolean) to authenticated;
+revoke all on function public.place_hired_application(bigint,uuid,bigint,timestamptz,date,numeric,numeric,timestamptz,text,boolean,bigint) from public;
+grant execute on function public.place_hired_application(bigint,uuid,bigint,timestamptz,date,numeric,numeric,timestamptz,text,boolean,bigint) to authenticated;
 
 create function public.change_scheduled_placement(application bigint,person uuid,job bigint,seen timestamptz,
   reservation bigint,operation text,reason text,cleared boolean) returns jsonb

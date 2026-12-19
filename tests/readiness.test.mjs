@@ -28,3 +28,15 @@ test('absence needs evidence and cannot silently become a cancellation',async()=
   const db={rpc:async()=>({data:{application_id:1,assignment_id:2,status:'Hired'}})};
   await assert.rejects(transition(db,row,'NoShow',{reason:'Site confirmed'}),/unconfirmed/);
 });
+import {vacancies} from '../src/lib/placement.js';
+test('replacement excludes same worker, another order and claimed absences',()=>{
+  const a={candidateId:'A',jobId:1,name:'A',status:'No-show',history:[{assignmentId:4}]};
+  const b={candidateId:'B',jobId:1};
+  assert.deepEqual(vacancies([a],a),[]);
+  assert.deepEqual(vacancies([a],{...b,jobId:2}),[]);
+  assert.equal(vacancies([a],b)[0].id,4);
+  const c={jobId:1,history:[{assignmentId:7,replaces:4}]};
+  assert.deepEqual(vacancies([a,c],b),[]);
+  c.history.push({assignmentId:7,from:'Scheduled',to:'Hired'});
+  assert.equal(vacancies([a,c],b).length,1);
+});

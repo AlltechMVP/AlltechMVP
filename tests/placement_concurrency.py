@@ -45,10 +45,10 @@ try:
         c.execute("select set_config('fixture.user',%s,false)",(user,))
         c.execute("set statement_timeout='5s'")
         return c
-    def place(c,rate=20,job=1,seen='2026-12-01Z',second=False,cleared=True,past=False):
+    def place(c,rate=20,job=1,seen='2026-12-01Z',second=False,cleared=True,past=False,replaces=None):
         day='2020-01-06' if past else '2099-01-05'
-        return c.execute('''select place_hired_application(%s,md5(%s)::uuid,%s,%s,%s,%s,30,%s,'America/Chicago',%s)''',
-            (3 if second else job,'second' if second else 'person',job,seen,day,rate,day+' 07:00-06',cleared)).fetchone()[0]
+        return c.execute('''select place_hired_application(%s,md5(%s)::uuid,%s,%s,%s,%s,30,%s,'America/Chicago',%s,%s)''',
+            (3 if second else job,'second' if second else 'person',job,seen,day,rate,day+' 07:00-06',cleared,replaces)).fetchone()[0]
     def denied(c,reason,**kw):
         try:
             place(c,**kw)
@@ -144,12 +144,18 @@ try:
     assert absent==change(two,due,'NoShow','Site checked',False)
     assert absent['status']=='No-show'
     assert db.execute("select count(*) from assignments where job_id=1 and status in ('Scheduled','Active')").fetchone()==(0,)
+    denied(one,'Replacement unavailable',job=2,replaces=absent['assignment_id'])
+    denied(two,'Replacement unavailable',second=True,replaces=cancel['assignment_id'])
+    replacement=place(two,second=True,replaces=absent['assignment_id'])
+    assert replacement['history'][-1]['replaces']==absent['assignment_id']
+    assert place(two,second=True,replaces=absent['assignment_id'])==replacement
+    assert db.execute("select status from applications where id=1").fetchone()==('No-show',)
     second=place(two,job=2,past=True)
     refuses('Not cleared',one,second,cleared=False)
     started=change(two,second)
     assert started==change(two,second) and started['status']=='Active Assignment'
     assert db.execute("select count(*) from assignments where status='Active'").fetchone()==(1,)
-    assert db.execute("select status from applications where id=3").fetchone()==('Hired',)
+    assert db.execute("select status from applications where id=3").fetchone()==('Scheduled',)
     print('PASS scopes, rollback, duplicate replay, last seat contention, early start, clearance, cancel, rebook, start')
 
 finally:
