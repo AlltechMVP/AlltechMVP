@@ -33,6 +33,7 @@ export async function transition(db,row,action,fields) {
     reservation:row.history.at(-1).assignmentId,operation:action,reason:fields.reason?.trim()||null,
     cleared:fields.cleared===true
   });
+  if(error?.message==='Incomplete') throw Error('Complete and save the onboarding review for this order first.');
   if(error?.message==='Too early') throw Error('The site start time has not arrived.');
   if(error || !data?.assignment_id || data.application_id!==row.id || data.status!==(cancel?'Hired':'Active Assignment'))
     throw Error('Change unconfirmed. Refresh the order before retrying.');

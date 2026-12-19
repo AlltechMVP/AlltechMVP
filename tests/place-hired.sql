@@ -7,6 +7,32 @@ do $$ begin
     raise exception 'Requires a protected disposable demo fixture';
   end if;
 end $$;
+-- Synthetic fixture only. Production needs protected review writes and existing portal task policies.
+alter table public.applications add column reviews jsonb not null default '[]';
+create table public.worker_requirements(tenant_id text,person_id uuid,label text,done boolean);
+grant select on public.worker_requirements to authenticated;
+create function public.placement_review(application bigint,person uuid,job bigint,revision int,packet boolean,site boolean)
+returns jsonb language plpgsql security invoker set search_path='' as $$
+declare a public.applications%rowtype; r jsonb; missing jsonb;
+begin
+  select x.* into a from public.applications x join public.profiles u on x.tenant_id=u.tenant_id
+    where u.id=auth.uid() and u.role in ('admin','admin_assistant','ceo','cfo','director','branch-manager','sales-rep','sales-manager','recruiter','backoffice')
+    and x.id=application and x.job_id=job and x.candidate_id=person and x.status in ('Hired','Scheduled') for update of x;
+  if not found then raise exception 'Review unavailable'; end if;
+  if revision is not null then
+    if revision<>jsonb_array_length(a.reviews) then raise exception 'Stale review'; end if;
+    update public.applications set reviews=reviews||jsonb_build_array(jsonb_build_object(
+      'packet',packet is true,'site',site is true,'by',auth.uid(),'at',clock_timestamp()))
+      where id=a.id and tenant_id=a.tenant_id returning * into a;
+    if not found then raise exception 'Review unavailable'; end if;
+  end if;
+  r:=coalesce(a.reviews->-1,'{"packet":false,"site":false}'::jsonb);
+  select coalesce(jsonb_agg(label),'[]') into missing from public.worker_requirements
+    where tenant_id=a.tenant_id and person_id=person and done is not true;
+  return r||jsonb_build_object('application',a.id,'revision',jsonb_array_length(a.reviews),'missing',missing);
+end $$;
+revoke all on function public.placement_review(bigint,uuid,bigint,int,boolean,boolean) from public;
+grant execute on function public.placement_review(bigint,uuid,bigint,int,boolean,boolean) to authenticated;
 create unique index one_active_order_placement on public.assignments(tenant_id,candidate_id,job_id) where status in ('Active','Scheduled');
 create function public.place_hired_application(application bigint,person uuid,job bigint,seen timestamptz,
   starts date,pay numeric,bill numeric,instant timestamptz,zone text,cleared boolean) returns jsonb language plpgsql security invoker set search_path='' as $$
@@ -35,6 +61,9 @@ begin
       then raise exception 'Stale or ineligible application'; end if;
     select openings into capacity from public.jobs where id=job and tenant_id=agency and status='Open' for update;
     if not found then raise exception 'Order unavailable'; end if;
+    if not (public.placement_review(application,person,job,null,null,null) @> '{"packet":true,"site":true}'::jsonb)
+      or exists(select 1 from public.worker_requirements where tenant_id=agency and person_id=person and done is not true)
+      then raise exception 'Incomplete'; end if;
     if capacity is null or capacity <= (select count(*) from public.assignments where
       tenant_id=agency and job_id=job and status in ('Scheduled','Active')) then raise exception 'Full'; end if;
     stamp:=clock_timestamp();
@@ -78,6 +107,9 @@ begin
   if not found then raise exception 'Order unavailable'; end if;
   stamp:=clock_timestamp();
   if operation='Start' then
+    if not (public.placement_review(application,person,job,null,null,null) @> '{"packet":true,"site":true}'::jsonb)
+      or exists(select 1 from public.worker_requirements where tenant_id=agency and person_id=person and done is not true)
+      then raise exception 'Incomplete'; end if;
     if cleared is not true or (last_event->>'cleared')::boolean is not true or order_state is distinct from 'Open'
       or a.client_decision='Rejected' then raise exception 'Not cleared'; end if;
     if last_event->>'instant' is null or stamp < (last_event->>'instant')::timestamptz then raise exception 'Too early'; end if;

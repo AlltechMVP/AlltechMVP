@@ -64,6 +64,24 @@ try:
     db.execute("update jobs set status='Closed' where id=1")
     denied(one,'Order unavailable')
     db.execute("update jobs set status='Open' where id=1")
+    denied(one,'Incomplete')
+    def review(c,n=1,rev=0,site=True):
+        return c.execute("select placement_review(%s,md5(%s)::uuid,%s,%s,true,%s)",
+          (n,'second' if n==3 else 'person',2 if n==2 else 1,rev,site)).fetchone()[0]
+    for user in ['other','client']:
+        try: review(staff(user))
+        except psycopg.Error as exc: assert 'unavailable' in str(exc)
+        else: raise AssertionError('unexpected review access')
+    assert review(one)['revision']==1
+    try: review(two)
+    except psycopg.Error as exc: assert 'Stale' in str(exc)
+    else: raise AssertionError('stale review')
+    denied(one,'Incomplete',job=2)
+    review(one,2)
+    review(two,3)
+    db.execute("insert into worker_requirements values ('A',md5('person')::uuid,'Orientation',false)")
+    denied(one,'Incomplete')
+    db.execute("update worker_requirements set done=true")
     db.execute("""create function block_change() returns trigger language plpgsql as $$
         begin raise exception 'forced rollback'; end $$;
         create trigger stop before update on applications for each row execute function block_change()""")
@@ -96,6 +114,9 @@ try:
             assert msg in str(err),err
             return
         raise AssertionError('unexpected transition')
+    review(one,1,1,False)
+    refuses('Incomplete',one,first)
+    review(one,1,2)
     refuses('Too early',one,first)
     refuses('access',staff('client'),first)
     refuses('unavailable',staff('other'),first)

@@ -1,3 +1,4 @@
+import Readiness from './Readiness';
 import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '@/context/AuthContext.jsx';
@@ -88,6 +89,7 @@ export default function ApplicationActions({ row, refresh }) {
   }
   if (!row.candidateId || !row.jobId || !row.updatedAt) return <span className="text-xs">Refresh shared record to edit</span>;
   return <div className="space-y-2 whitespace-normal text-xs">
+    {hasCapability('assignments.manage') && ['Hired','Scheduled'].includes(row.status) && <Readiness row={row}/>}
     {row.status==='Scheduled' && latest?.instant && <p className="font-medium text-indigo-800">
       Seat reserved · {new Date(latest.instant).toLocaleString('en-US',{timeZone:latest.zone,dateStyle:'medium',timeStyle:'short'})} · {latest.zone}
     </p>}
