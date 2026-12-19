@@ -24,3 +24,22 @@ export async function saveOffice(db,kind,scope,id,version,body){
     throw Error('Save unconfirmed. Refresh and check for another edit before retrying.');
   return data;
 }
+
+export const stages=['Discovery','Qualified','Proposal','Negotiation','Won','Lost'];
+export const isOpen=stage=>stages.slice(0,4).includes(stage);
+export const dollars=cents=>(cents/100).toLocaleString('en-US',{style:'currency',currency:'USD'});
+export function dealBody(draft){
+  const title=draft.title.trim(),owner=draft.owner.trim().toLowerCase();
+  if(!title||!stages.includes(draft.stage)||!/^\S+@\S+\.\S+$/.test(owner)) throw Error('Check title, stage and owner email.');
+  const open=isOpen(draft.stage);
+  if(open&&(!draft.next.trim()||!draft.due))throw Error('Open deals need a next action and date.');
+  if(!open&&!draft.outcome.trim())throw Error('Record the reason for closing.');
+  if(draft.value!==''&&!/^\d{1,10}(\.\d{1,2})?$/.test(draft.value))throw Error('Enter weekly billings in dollars or leave blank.');
+  return {title,owner,stage:draft.stage,contact:draft.contact,weekly:draft.value===''?null:Math.round(Number(draft.value)*100),
+    next:open?draft.next.trim():'',due:open?draft.due:'',outcome:open?'':draft.outcome.trim()};
+}
+export function pipelineTotals(records){
+  const open=records.filter(r=>isOpen(r.body.stage));
+  return {open:open.length,unknown:open.filter(r=>r.body.weekly==null).length,
+    weekly:open.reduce((sum,r)=>sum+(r.body.weekly??0),0)};
+}

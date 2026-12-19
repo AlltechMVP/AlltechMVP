@@ -1,3 +1,4 @@
+import Deals from '@/components/Deals.jsx';
 import {AccountPlan} from '@/components/Office.jsx';
 import {duplicateContact} from '@/lib/office';
 import React, { useEffect, useState } from 'react';
@@ -270,6 +271,8 @@ export default function CompanyDetail() {
 
       {!usingFallback&&company.supabaseClientId&&hasCapability('crm.manage')&&
         <AccountPlan key={company.id} company={company} contacts={contacts} email={userEmail}/>}
+      {!usingFallback&&company.supabaseClientId&&hasCapability('crm.manage')&&
+        <Deals key={'deal'+company.id} company={company} contacts={contacts} email={userEmail}/>}
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Contacts */}
         <section className="bg-white border rounded-xl p-4">
