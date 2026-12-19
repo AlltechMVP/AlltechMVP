@@ -30,7 +30,7 @@ const STATUS_COLORS = {
   'Assignment Ended': 'bg-orange-100 text-orange-800',
 };
 
-const FILTER_OPTIONS = ['All', 'Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Scheduled', 'Rejected'];
+const FILTER_OPTIONS = ['All', 'Applied', 'Reviewed', 'Submitted', 'Interview', 'Hired', 'Scheduled', 'No-show', 'Rejected'];
 
 // Slice 1 (thin): per-job candidates read from Supabase (shared) with a
 // demo-store fallback. Writes still go to the demo row, then sync.

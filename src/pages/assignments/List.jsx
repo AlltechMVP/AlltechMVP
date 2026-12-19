@@ -5,7 +5,7 @@ import { fetchAssignments, reconcileAssignments, isRlsDenied } from '@/lib/pipel
 import DataTable from '@/components/table/DataTable.jsx';
 import { Empty, AccessDenied, Loader } from '@/components/ui';
 
-const STATUS_OPTIONS = ['All', 'Scheduled', 'Cancelled', 'Active', 'Ended', 'On Hold'];
+const STATUS_OPTIONS = ['All', 'Scheduled', 'No-show', 'Cancelled', 'Active', 'Ended', 'On Hold'];
 
 // Slice 2 (thin): the assignments list reads Supabase (shared across
 // sessions) with a demo-store fallback when Supabase is unreachable.

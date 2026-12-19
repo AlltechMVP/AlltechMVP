@@ -24,9 +24,9 @@ export function coverage(job,rows) {
   return {reserved,active,available};
 }
 export async function transition(db,row,action,fields) {
-  if(row.status!=='Scheduled' || !['Start','CancelSeat'].includes(action)) throw Error('Refresh this placement.');
-  const cancel=action==='CancelSeat';
-  if(cancel && !fields.reason?.trim()) throw Error('Enter a cancellation reason.');
+  if(row.status!=='Scheduled' || !['Start','CancelSeat','NoShow'].includes(action)) throw Error('Refresh this placement.');
+  const cancel=action!=='Start';
+  if(cancel && !fields.reason?.trim()) throw Error('Enter a reason for releasing this seat.');
   if(!cancel && fields.cleared!==true) throw Error('Confirm clearance and arrival first.');
   const {data,error}=await db.rpc('change_scheduled_placement',{
     application:row.id,person:row.candidateId,job:row.jobId,seen:row.updatedAt,
@@ -35,7 +35,7 @@ export async function transition(db,row,action,fields) {
   });
   if(error?.message==='Incomplete') throw Error('Complete and save the onboarding review for this order first.');
   if(error?.message==='Too early') throw Error('The site start time has not arrived.');
-  if(error || !data?.assignment_id || data.application_id!==row.id || data.status!==(cancel?'Hired':'Active Assignment'))
+  if(error || !data?.assignment_id || data.application_id!==row.id || data.status!==(action==='NoShow'?'No-show':cancel?'Hired':'Active Assignment'))
     throw Error('Change unconfirmed. Refresh the order before retrying.');
   return data;
 }

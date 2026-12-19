@@ -21,3 +21,10 @@ test('expiry is inclusive at the site, not at the browser',()=>{
   assert.equal(blockers(r,'2027-01-02').length,1);
   assert.equal(blockers({...r,through:null},'2027-01-01').length,1);
 });
+import {transition} from '../src/lib/placement.js';
+test('absence needs evidence and cannot silently become a cancellation',async()=>{
+  const row={id:1,status:'Scheduled',history:[{assignmentId:2}]};
+  await assert.rejects(transition({},row,'NoShow',{reason:' '}),/reason/);
+  const db={rpc:async()=>({data:{application_id:1,assignment_id:2,status:'Hired'}})};
+  await assert.rejects(transition(db,row,'NoShow',{reason:'Site confirmed'}),/unconfirmed/);
+});

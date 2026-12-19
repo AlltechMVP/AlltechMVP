@@ -11,7 +11,7 @@ import { stepPatch, saveStep, place } from '@/lib/recruitingStep';
 import {transition} from '@/lib/placement';
 
 const labels = { Reviewed:'Review', Submitted:'Submit to client', Interview:'Schedule interview',
-  Rejected:'Reject', Hired:'Mark hired', Place:'Schedule assignment', Start:'Confirm start', CancelSeat:'Cancel reservation' };
+  Rejected:'Reject', Hired:'Mark hired', Place:'Schedule assignment', Start:'Confirm start', CancelSeat:'Cancel reservation', NoShow:'Record no-show' };
 const display = stamp => new Date(stamp).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
 
 function mirror(row, patch) {
@@ -41,7 +41,7 @@ export default function ApplicationActions({ row, refresh }) {
   const choices = hasCapability('pipeline.manage') ? [...getAllowedTransitions(row.status)] : [];
   if (row.status === 'Interview' && hasCapability('pipeline.manage')) choices.unshift('Interview');
   if (row.status === 'Hired' && hasCapability('assignments.manage')) choices.unshift('Place');
-  if (row.status==='Scheduled' && hasCapability('assignments.manage')) choices.push('Start','CancelSeat');
+  if (row.status==='Scheduled' && hasCapability('assignments.manage')) choices.push('Start','CancelSeat','NoShow');
   const action = pending?.action;
   function open(next) {
     setFields({});
@@ -60,7 +60,7 @@ export default function ApplicationActions({ row, refresh }) {
       if (!choices.includes(action) || original.id !== row.id || original.updatedAt !== row.updatedAt)
         throw Error('Record changed. Close and refresh before continuing.');
       let patch;
-      if (['Place','Start','CancelSeat'].includes(action)) {
+      if (['Place','Start','CancelSeat','NoShow'].includes(action)) {
         const receipt = action==='Place' ? await place(supabase, original, fields) : await transition(supabase,original,action,fields);
         patch = {status:receipt.status,updated_at:receipt.updated_at,history:receipt.history};
       } else {
@@ -93,6 +93,9 @@ export default function ApplicationActions({ row, refresh }) {
     {row.status==='Scheduled' && latest?.instant && <p className="font-medium text-indigo-800">
       Seat reserved · {new Date(latest.instant).toLocaleString('en-US',{timeZone:latest.zone,dateStyle:'medium',timeStyle:'short'})} · {latest.zone}
     </p>}
+    {row.status==='Scheduled' && Date.parse(latest?.instant)<=Date.now() &&
+      <p className="font-medium text-amber-800">Start due · check arrival before releasing the seat</p>}
+    {row.status==='No-show' && <p>Seat released · {latest?.note}</p>}
     {row.clientDecision && <p>Client · {row.clientDecision} {row.clientDecisionNote}</p>}
     {row.rejectedReason && <p>Reason · {row.rejectedReason}</p>}
     {row.status==='Interview' && latest?.interviewAt && <div>
@@ -133,6 +136,11 @@ export default function ApplicationActions({ row, refresh }) {
             {input('Hourly bill ($)','bill','text')}
             {Number(fields.bill)<Number(fields.pay) && <p className="text-amber-800">Bill rate is below pay. Check the margin.</p>}
             <p className="text-xs">This reserves one seat. Confirm the worker’s arrival at or after the site start time to activate.</p>
+          </>}
+          {action==='NoShow' && <>
+            <p>Confirm absence with the site. If the worker is running late, keep the reservation.</p>
+            {input('How was the absence verified?','reason','text')}
+            <label className="block"><input required type="checkbox"/> Release this seat and record a no-show</label>
           </>}
           {action==='CancelSeat' && input('Reason for releasing this seat','reason','text')}
           {['Start','Place'].includes(action) && <label className="block text-sm">
