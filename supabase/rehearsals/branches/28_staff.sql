@@ -16,7 +16,15 @@ begin
  else
    perform from office_private.staff where tenant_id=org and person=target and enabled;
    if not found then raise exception 'Inactive employee'; end if;
-   if op='join' then
+   if op='transfer' then
+     if site=args->>'destination' then raise exception 'Choose a different branch'; end if;
+     delete from office_private.membership where tenant_id=org and person=target and branch=site;
+     if not found then raise exception 'Unknown membership'; end if;
+     perform from office_private.branches where tenant_id=org and code=args->>'destination' and active;
+     if not found then raise exception 'Inactive branch'; end if;
+     -- Destination membership never inherits source privileges.
+     insert into office_private.membership values(org,target,args->>'destination');
+   elsif op='join' then
      perform from office_private.branches where tenant_id=org and code=site and active;
      if not found then raise exception 'Inactive branch'; end if;
      insert into office_private.membership values(org,target,site);

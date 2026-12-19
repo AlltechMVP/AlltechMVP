@@ -13,7 +13,7 @@ declare org text:=office_private.manager(); rev bigint; prior office_private.cha
 begin
  if expected is null or request_id is null or operation is null or jsonb_typeof(args) is distinct from 'object'
     or length(args::text)>1000 or coalesce(length(btrim(reason)),0) not between 3 and 300
-    or args-array['person','branch','client','category','label']::text[] <> '{}'::jsonb
+    or args-array['person','branch','client','category','label','destination']::text[] <> '{}'::jsonb
  then raise exception 'Invalid request'; end if;
  insert into office_private.revisions(tenant_id) values(org) on conflict do nothing;
  select revision into rev from office_private.revisions where tenant_id=org for update;

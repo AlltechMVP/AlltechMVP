@@ -80,6 +80,16 @@ def run_branches(db,manager,worker,manager2,worker2):
     apply('join',target|east)
     assert read('account')==[]
     apply('read',dict(target|east,category='account'))
+    checkpoint=review()
+    denied('Inactive branch',lambda:apply('transfer',dict(target|east,destination='MISSING')))
+    assert review()['revision']==checkpoint['revision'] and len(read('account'))==1
+    apply('transfer',dict(target|east,destination='WEST'))
+    assert read('account',worker2)==[] and read('outreach',worker2)==[]
+    assert review()['memberships']==[target|west]
+    apply('transfer',dict(target|west,destination='EAST'))
+    assert read('account')==[]
+    apply('read',dict(target|east,category='account'))
+    print('PASS transfer rollback, explicit destination grants, no revived permissions on return')
     before=review()
     def rename(c):
         try:return apply('rename',dict(east,label='New East'),c,before['revision'])
