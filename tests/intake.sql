@@ -63,9 +63,11 @@ $$;
 revoke all on function public.intake_queue() from public;
 grant execute on function public.intake_queue() to authenticated;
 
+create sequence public.intake_application_ids start with 100000;
+create unique index intake_person_job on public.applications(tenant_id,candidate_id,job_id);
 create function public.decide_intake(attempt uuid,revision int,operation text,person uuid,reason text)
 returns jsonb language plpgsql security definer set search_path='' as $$
-declare t public.intake_attempts; p public.intake_people; prev jsonb; n int; event jsonb;
+declare t public.intake_attempts; p public.intake_people; prev jsonb; n int; event jsonb; a public.applications; made boolean:=false;
 begin
  select x.* into t from public.intake_attempts x join public.profiles u on u.tenant_id=x.tenant_id
   where x.id=$1 and u.id=auth.uid() and u.role in ('recruiter','admin') for update of x;
@@ -74,7 +76,7 @@ begin
  if n is distinct from $2 or coalesce(length(trim(reason)),0) not between 1 and 240 then raise exception 'Stale'; end if;
  select entry into prev from public.intake_events v where v.attempt_id=t.id and v.revision=n;
  event:=jsonb_build_object('operation',operation,'reason',reason,'at',clock_timestamp(),'by',auth.uid());
- if n=0 and operation in ('Link','Create') then
+ if (n=0 or prev->>'operation'='Reopen') and operation in ('Link','Create') then
    if operation='Link' then
      select * into p from public.intake_people x where x.id=person and x.tenant_id=t.tenant_id
        and public.intake_signal(t.answers,x.email,x.phone) is not null;
@@ -83,9 +85,40 @@ begin
        and public.intake_signal(t.answers,x.email,x.phone)='Email') then raise exception 'Duplicate email';
    end if;
    event:=event||jsonb_build_object('person',person,'name',p.name);
+ elsif operation='Reopen' and prev->>'operation' in ('Create','Link','Publish') then
+   event:=event||jsonb_build_object('person',prev->'person','name',prev->'name');
+ elsif operation='Publish' and prev->>'operation' in ('Create','Link') then
+   perform 1 from public.jobs j where j.id=t.job and j.tenant_id=t.tenant_id and j.status='Open' for update;
+   if not found then raise exception 'Closed'; end if;
+   if prev->>'operation'='Create' then
+     insert into public.intake_people(tenant_id,name,email,phone) values(t.tenant_id,trim(t.answers->>'name'),
+       lower(trim(t.answers->>'email')),t.answers->>'phone') returning * into p;
+   else
+     select * into p from public.intake_people x where x.id=(prev->>'person')::uuid and x.tenant_id=t.tenant_id
+       and public.intake_signal(t.answers,x.email,x.phone) is not null for share;
+     if not found then raise exception 'Match changed'; end if;
+   end if;
+   select * into a from public.applications x where x.tenant_id=t.tenant_id and x.job_id=t.job and x.candidate_id=p.id;
+   if not found then
+     insert into public.applications(id,tenant_id,candidate_id,job_id,status,updated_at,history)
+       values(nextval('public.intake_application_ids'),t.tenant_id,p.id,t.job,'Applied',clock_timestamp(),
+         jsonb_build_array(jsonb_build_object('from','New','to','Applied','at',clock_timestamp(),'by',auth.uid(),'receipt',t.id)))
+       returning * into a;
+     made:=true;
+   end if;
+   event:=event||jsonb_build_object('person',p.id,'name',p.name,'application',a.id,'created',made,'stage',a.status);
  else raise exception 'Invalid decision'; end if;
  insert into public.intake_events values(t.id,n+1,event);
  return jsonb_build_object('id',t.id,'revision',n+1,'operation',operation);
 end $$;
 revoke all on function public.decide_intake(uuid,int,text,uuid,text) from public;
 grant execute on function public.decide_intake(uuid,int,text,uuid,text) to authenticated;
+create function public.my_intake_receipts() returns jsonb language sql security definer set search_path='' as $$
+ select coalesce(jsonb_agg(jsonb_build_object('id',t.id,'job',t.job,'at',t.at,
+ 'reviewed',coalesce((select e.entry->>'operation'='Publish' from public.intake_events e
+ where e.attempt_id=t.id order by revision desc limit 1),false)) order by t.at desc),'[]')
+ from public.intake_attempts t join public.profiles u on u.tenant_id=t.tenant_id and u.id=t.actor
+ where u.id=auth.uid() and u.role in ('candidate','admin','recruiter')
+$$;
+revoke all on function public.my_intake_receipts() from public;
+grant execute on function public.my_intake_receipts() to authenticated;

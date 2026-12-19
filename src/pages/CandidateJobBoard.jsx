@@ -1,3 +1,4 @@
+import {supabase} from '@/lib/supabase';
 import ApplyForm from '@/components/ApplyForm.jsx';
 import React, { useState, useEffect, useMemo } from 'react';
 import { getJobs, getCandidates } from '@/utils/storage';
@@ -20,6 +21,8 @@ export default function CandidateJobBoard() {
   const [selectedJob, setSelectedJob] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [applyingJob, setApplyingJob] = useState(null);
+  const [receipts,setReceipts]=useState([]);
+  const [receiptIssue,setReceiptIssue]=useState(false);
   const [receipt,setReceipt]=useState(null);
   const [usingFallback, setUsingFallback] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -27,6 +30,16 @@ export default function CandidateJobBoard() {
   const userEmail = session?.user?.email || '';
   const userName = session?.user?.user_metadata?.full_name || session?.user?.user_metadata?.name || '';
 
+  useEffect(()=>{
+    let live=true;
+    setReceipts([]);
+    supabase.rpc('my_intake_receipts',{}).then(({data,error})=>{
+      if(!live)return;
+      setReceiptIssue(!!error||!Array.isArray(data));
+      if(!error&&Array.isArray(data))setReceipts(data);
+    }).catch(()=>{if(live)setReceiptIssue(true);});
+    return ()=>{live=false;};
+  },[session?.user?.id,receipt]);
   const loadJobs = async () => {
     try {
       const data = await fetchJobs();
@@ -121,6 +134,13 @@ export default function CandidateJobBoard() {
         </p>
       )}
 
+      {receiptIssue && <p className="text-amber-800 mb-3">Receipt history unavailable. Check prior submissions before applying again.</p>}
+      {!!receipts.length && <details className="rounded border mb-4 bg-white p-3">
+        <summary className="cursor-pointer font-semibold">My submissions ({receipts.length})</summary>
+        <ul className="divide-y max-h-60 overflow-auto text-sm">{receipts.map(t=>
+          <li key={t.id} className="py-2">{jobs.find(j=>j.id===t.job)?.title||'Order '+t.job} · {new Date(t.at).toLocaleString()} · {t.id.slice(0,8)} · {t.reviewed?'Reviewed':'Received for review'}</li>
+        )}</ul>
+      </details>}
       {receipt && <p role="status" className="mb-4 rounded bg-green-50 p-3 text-green-900">
         Received for recruiter review · Receipt {String(receipt.id).slice(0,8)}
       </p>}
@@ -132,7 +152,7 @@ export default function CandidateJobBoard() {
       ) : (
         <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
           {filteredJobs.map((job) => {
-            const applied = appliedJobIds.includes(String(job.id));
+            const applied = appliedJobIds.includes(String(job.id))||receipts.some(t=>t.job===job.id);
             const requirements = splitRequirements(job.requirements);
             return (
               <div key={job.id} className="border rounded-lg shadow-sm hover:shadow-md transition-shadow">
@@ -227,14 +247,14 @@ export default function CandidateJobBoard() {
               <div className="pt-4 border-t">
                 <button
                   className={`w-full py-2 rounded-lg ${
-                    appliedJobIds.includes(String(selectedJob.id))
+                    (appliedJobIds.includes(String(selectedJob.id))||receipts.some(t=>t.job===selectedJob.id))
                       ? 'bg-gray-100 text-gray-500'
                       : 'bg-blue-600 text-white hover:bg-blue-700'
                   }`}
                   onClick={() => {openApply(selectedJob);setSelectedJob(null);}}
                   
                 >
-                  {appliedJobIds.includes(String(selectedJob.id)) ? 'Submit update' : 'Apply Now'}
+                  {(appliedJobIds.includes(String(selectedJob.id))||receipts.some(t=>t.job===selectedJob.id)) ? 'Submit update' : 'Apply Now'}
                 </button>
               </div>
             </div>
