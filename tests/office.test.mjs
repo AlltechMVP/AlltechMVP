@@ -67,3 +67,11 @@ test('reschedule, cancellation and duplicate events never inflate hiring or star
  assert.deepEqual(activityStats(apps,logs),[{by,touches:1,submitted:0,interviews:0,hires:1,starts:1,absences:1}]);
  assert.deepEqual(activityStats(apps,logs,'2026-12-18'),[]);
 });
+
+test('partial audit history cannot confirm a save or populate the queue',async()=>{
+ const event={version:2,by:'staff',at:'2026-12-18T13:00Z',body:{owner:'staff@example.test'}};
+ const row={id:'d',kind:'deal',scope:1,...event,history:[event]};
+ const db={rpc:async name=>({data:name==='office_list'?[row]:row})};
+ await assert.rejects(readOffice(db,'deal'));
+ await assert.rejects(saveOffice(db,'deal',1,'d',1,event.body));
+});

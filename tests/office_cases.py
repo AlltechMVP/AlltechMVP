@@ -126,10 +126,34 @@ def run(db,staff):
         other=login(names[0])
         a,b=race([left,other],'deal','retry',0,[deal,deal])
         assert a==b and len(a['history'])==1
+        roundtrip(other,right)
         left.close()
-        assert rows(login(names[0]),scope=1)==[resolved]
-        assert len(rows(right,'deal'))==3
+        assert rows(login(names[0]),scope=1)[0]['history'][:3]==resolved['history']
+        assert len(rows(right,'deal'))==4
         print('PASS distinct DB logins, one concurrent winner, reload, resolved edit, simultaneous retry, reconnect')
     finally:
         for c in sessions:c.close()
         for name in names:db.execute('drop role if exists '+name)
+
+def roundtrip(*sessions):
+    import json
+    import subprocess
+    with subprocess.Popen(['node',str(Path(__file__).with_name('office_roundtrip.mjs'))],
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as app:
+        for line in app.stdout:
+            req=json.loads(line)
+            c=sessions[req['user']]
+            args=req['args']
+            try:
+                if req['name']=='office_list':
+                    data=c.execute('select office_list(%s,%s)',(args['category'],args['entity'])).fetchone()[0]
+                else:
+                    assert req['name']=='office_save'
+                    data=c.execute('select office_save(%s,%s,%s,%s,%s)',(args['category'],args['entity'],
+                        args['record_id'],args['seen'],Jsonb(args['payload']))).fetchone()[0]
+                reply={'data':data}
+            except psycopg.Error as e:
+                reply={'error':{'message':e.diag.message_primary}}
+            print(json.dumps(reply),file=app.stdin,flush=True)
+        assert app.wait(timeout=5)==0
+    print('PASS JS adapter to SQL, cross-session history, conflict messages, pipeline totals and callbacks')

@@ -1,0 +1,9 @@
+# Office data rehearsal
+
+Only use a disposable, isolated PostgreSQL cluster. The runner creates synthetic databases and temporary cluster login roles. It expects the local test user to own the cluster and no existing authenticated role. Use a loopback-only cluster with local test authentication. Never use service credentials or point this at hosted Supabase. Requires psycopg 3 and Node 22+.
+
+From the repository root with PGPORT set to that cluster, run `python tests/placement_concurrency.py` and `node --test tests/*.test.mjs`. The Python runner loads the three scripts together, exercises the JavaScript adapter through a local transport, and drops the database on exit. Stop and discard the cluster if interrupted. Revert the work commits to withdraw the implementation. There is no hosted migration to undo.
+
+Records are identified by tenant and record ID. Access requires an eligible staff role and an explicit account/category grant. Read-only grants cannot write. Identity comes from the database session in QA. The application owner email is a label and confers no permissions. No grants are inferred from branch names or contact data. The database stores a new event for each accepted revision. The application receives full history. Retries are recognized for the latest revision only. After intervening edits, reload before retrying.
+
+Before deployment, decide how agency roles and branch membership issue and revoke grants. Verify trusted profile administration, existing permissions on source tables, real Supabase sign-ins, network retries, profile deactivation, and removal of cached data upon sign-out or revocation. Validate retention requirements, pagination and performance before growing histories. Shared identity, grant administration, and existing source data policies are outside this rehearsal. No production or demo rollout is implied.
