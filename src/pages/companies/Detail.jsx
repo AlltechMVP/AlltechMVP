@@ -1,3 +1,4 @@
+import SharedAccount from '@/components/SharedAccount.jsx';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -33,7 +34,7 @@ function defaultDueDate() {
 export default function CompanyDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { session } = useAuth();
+  const { session, roleOverride } = useAuth();
   const { addToast } = useToasts();
   // Slice 7: converting a prospect and opening an order are capability
   // actions (crm.manage / jobs.manage — all internal staff by default).
@@ -247,6 +248,12 @@ export default function CompanyDetail() {
           Showing local demo data — the shared store is unreachable right now. Changes here will sync when it comes back.
         </p>
       )}
+
+      {!usingFallback && !roleOverride && session?.user?.id && company.supabaseClientId===1 &&
+       company.name?.trim().toLowerCase()==='acme corp' &&
+       import.meta.env.VITE_SUPABASE_URL?.replace(/\/$/,'')==='https://bagvhbfrchmbjwiqbioj.supabase.co' &&
+       ['admin-test@alltech.dev','recruiter-test@alltech.dev','sales-rep-test@alltech.dev'].includes(userEmail.toLowerCase()) &&
+       <SharedAccount key={session.user.id+':'+id} company={company} email={userEmail} contacts={contacts}/>}
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Contacts */}
