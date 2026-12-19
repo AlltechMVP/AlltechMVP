@@ -1,3 +1,5 @@
+import {signals} from '../lib/intakeAttempts';
+import {validateDocuments} from '../lib/documents';
 import {blockers,siteDate} from '../lib/readiness';
 import {coverage} from '../lib/placement';
 // Browser-only review client. No imports of a network client or remote credentials.
@@ -110,16 +112,89 @@ function readiness(db,a){
   return {application:a.id,revision:0,packet:false,site:false,...a.reviews?.at(-1),missing};
 }
 async function rpc(name,args={}){
+  if(name==='my_intake_receipts'&&account==='admin'){
+    const rows=(read().attempts||[]).filter(t=>t.actor===user.id&&t.tenant_id===tenant);
+    return result(rows.map(t=>({id:t.id,job:t.job,at:t.at,reviewed:t.events.at(-1)?.operation==='Publish'})).reverse());
+  }
+  if(['intake_queue','decide_intake'].includes(name)&&account==='admin'){
+    const run=()=>{
+      const db=read();
+      const queue=(db.attempts||[]).filter(t=>t.tenant_id===tenant).map(t=>{
+        const job=db.jobs.find(j=>j.id===t.job&&j.tenant_id===tenant);
+        const matches=db.candidates.filter(c=>c.tenant_id===tenant&&signals(t.answers,c)).map(c=>({
+          id:c.id,name:c.name,email:c.email,signal:signals(t.answers,c),
+          stage:db.applications.find(a=>a.tenant_id===tenant&&a.candidate_id===c.id&&a.job_id===t.job)?.status
+        }));
+        return {...t,matches,title:job?.title||'Order unavailable'};
+      });
+      if(name==='intake_queue') return result(queue.reverse());
+      const t=queue.find(x=>x.id===args.attempt);
+      if(!t||t.events.length!==args.revision||!args.reason?.trim())return fail('Stale');
+      const prev=t.events.at(-1);
+      const event={operation:args.operation,reason:args.reason,at:now(),by:user.email};
+      if(!prev||prev.operation==='Reopen'){
+        const match=t.matches.find(x=>x.id===args.person);
+        if(!(args.operation==='Link'&&match || args.operation==='Create'&&!args.person&&!t.matches.some(m=>m.signal==='Email')))
+          return fail('Unavailable');
+        Object.assign(event,{person:args.person,name:match?.name||t.answers.name});
+      } else if(args.operation==='Reopen'){
+        Object.assign(event,{person:prev.person,name:prev.name});
+      } else if(args.operation==='Publish' && ['Link','Create'].includes(prev.operation)){
+        if(!db.jobs.some(j=>j.tenant_id===tenant&&j.id===t.job&&j.status==='Open'))return fail('Closed');
+        let person=t.matches.find(m=>m.id===prev.person);
+        if(prev.operation==='Create'){
+          if(t.matches.some(m=>m.signal==='Email'))return fail('Duplicate email');
+          person={id:crypto.randomUUID(),name:t.answers.name.trim(),email:t.answers.email.trim().toLowerCase(),
+            phone:t.answers.phone,tenant_id:tenant,created_at:event.at,status:'Applied'};
+          db.candidates.push(person);
+          db.candidate_matching_profiles.push(makeProfile(person.id));
+        }
+        if(!person)return fail('Profile changed');
+        const existing=db.applications.filter(a=>a.tenant_id===tenant&&a.candidate_id===person.id&&a.job_id===t.job);
+        if(existing.length>1)return fail('Ambiguous');
+        let app=existing[0];
+        if(!app){
+          app={id:Math.max(0,...db.applications.map(a=>a.id))+1,tenant_id:tenant,candidate_id:person.id,job_id:t.job,
+            status:'Applied',updated_at:event.at,created_at:event.at,
+            history:[{at:event.at,by:user.email,from:'New',to:'Applied',note:'Reviewed receipt '+t.id}]};
+          db.applications.push(app);
+        }
+        Object.assign(event,{person:person.id,name:person.name,application:app.id,created:!existing.length,stage:app.status});
+      } else return fail('Invalid action');
+      t.events.push(event);
+      persist(db);
+      return result({id:t.id,revision:t.events.length,operation:args.operation});
+    };
+    return navigator.locks?navigator.locks.request('review-placement',run):run();
+  }
+  if(name==='receive_application' && account==='admin'){
+    const run=()=>{
+      const db=read();
+      db.attempts??=[];
+      const prior=db.attempts.find(t=>t.request_id===args.request_id && t.actor===user.id);
+      const receipt=t=>result({id:t.id,request_id:t.request_id,job:t.job});
+      if(prior)return prior.job===args.job&&JSON.stringify(prior.answers)===JSON.stringify(args.answers)?receipt(prior):fail('Retry conflict');
+      const job=db.jobs.find(j=>j.id===args.job&&j.tenant_id===tenant&&j.status==='Open');
+      if(!job||!args.request_id||!args.answers?.name?.trim()||!args.answers.email?.trim())return fail('Unavailable');
+      const entry={id:crypto.randomUUID(),actor:user.id,tenant_id:tenant,job:job.id,request_id:args.request_id,
+        answers:args.answers,at:now(),events:[]};
+      db.attempts.push(entry);
+      persist(db);
+      return receipt(entry);
+    };
+    return navigator.locks?navigator.locks.request('review-placement',run):run();
+  }
   if(name==='placement_review' && account==='admin'){
     const run=()=>{
       const db=read();
       const a=db.applications.find(r=>r.id===args.application&&r.job_id===args.job&&r.candidate_id===args.person);
-      if(!a||!['Hired','Scheduled'].includes(a.status)) return fail('Unavailable');
+      if(!a||!['Hired','Scheduled','Active Assignment'].includes(a.status)) return fail('Unavailable');
       const saved=readiness(db,a);
       if(args.revision!==null){
         if(args.revision!==saved.revision) return fail('Stale');
+        const through=validateDocuments(args.items,saved.documents||[]);
         a.reviews=[...(a.reviews||[]),{packet:args.packet===true,site:args.site===true,
-          through:args.valid_until,revision:saved.revision+1,at:now(),by:user.email}];
+          documents:args.items,through,revision:saved.revision+1,at:now(),by:user.email}];
         persist(db);
       }
       return result(readiness(db,a));

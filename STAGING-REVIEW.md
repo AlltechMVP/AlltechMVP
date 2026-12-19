@@ -1,6 +1,6 @@
 # Alltech review environment
 
-Based on Phase 2 through 9, revision a5c1562. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
+Based on Phase 2 through 14. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
 
 ## How to review
 
@@ -25,3 +25,11 @@ Use a fresh browser profile. In Pipeline submit James Wilson on QA Analyst, then
 Reopen David Kim on QA Analyst, submit and hire. Review him separately. When scheduling, choose James's absence from Replacement for. Confirm the start after it is due. End the assignment and verify order coverage, assignment dates and both histories. No automatic worker notification. Scheduled work does not establish attendance.
 
 These prototype checks use staff-entered dates and synthetic requirements. The preview staff and client views do not test independent worker authentication. SQL under tests is disposable only. Verify worker task mapping, policy enforcement and timesheet writes with distinct accounts before any shared rollout.
+
+## Batches 10–14
+
+From Orders, apply twice to QA Analyst using a synthetic contact and two different availability answers. Return to Pipeline and open Review applicant submissions. Verify an identity, propose a match and confirm it. Refresh and check that both receipts remain visible. Use Reopen match with a reason to detach a receipt. Existing profiles and applications remain intact. A newly created application requires separate review if disputed.
+
+Open the renewal queue. Expand an order review, enter a valid-through date for each requirement and save. A blank date or expired item blocks new starts. Renewing just one item leaves other gaps visible. Saved requirement names are retained. The prototype accepts metadata, never files.
+
+Both intake and requirements use browser-local synthetic records here. The public applicant portal, isolated accounts, database schema, role grants and durable receipt retention require shared-environment QA before rollout.
