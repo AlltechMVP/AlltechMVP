@@ -20,9 +20,11 @@ export function followQueue({companies=[],tasks=[],deals=[],apps=[],outreach=[]}
     if(a.status==='Interview'&&event?.followUpAt&&Number.isFinite(Date.parse(event.followUpAt)))
       add('interview'+a.id,'Interview','Check interview outcome',a.name+' · '+a.jobTitle,
         calendarDay(new Date(event.followUpAt)),event.by,'/candidates/'+a.id,event.followUpAt);
-    const latest=outreach.find(r=>String(r.scope)===String(a.id))?.body;
-    if(latest?.due&&!latest.done&&!['Rejected','No-show','Assignment Ended'].includes(a.status))
-      add('outreach'+a.id,'Outreach',latest.next,a.name+' · '+a.jobTitle,latest.due,latest.owner,'/candidates/'+a.id);
+    for(const r of outreach){
+      const b=r.body;
+      if(String(r.scope)===String(a.id)&&b.person===a.candidateId&&b.job===a.jobId&&b.due&&!b.done)
+        add('outreach'+r.id,'Outreach',b.next,a.name+' · '+a.jobTitle,b.due,b.owner,'/candidates/'+a.id);
+    }
   }
   return rows.sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||a.name.localeCompare(b.name));
 }

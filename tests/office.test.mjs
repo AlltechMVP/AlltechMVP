@@ -37,3 +37,15 @@ test('stale task does not report completion',async()=>{
  const db={from(){return this},update(){return this},eq(){return this},select(){return this},maybeSingle:async()=>({data:null})};
  await assert.rejects(setTaskStatus(db,{supabaseFollowUpId:3,updatedAt:'now'}),/changed/);
 });
+import {outreachBody} from '../src/lib/office.js';
+test('multiple interactions retain independent open tasks on the right application',()=>{
+ const app={id:4,candidateId:'A',jobId:5,name:'Pat'};
+ const form={channel:'Phone',direction:'Inbound',note:'Confirmed',owner:'a@example.test',next:'Verify',due:'2027-01-02'};
+ assert.throws(()=>outreachBody({...form,due:''},app));
+ const body=outreachBody(form,app);
+ const outreach=[1,2].map(id=>({id,scope:4,body:{...body}}));
+ assert.equal(followQueue({apps:[app],outreach}).length,2);
+ outreach[0].body.done=true;
+ assert.equal(followQueue({apps:[app],outreach}).length,1);
+ assert.equal(followQueue({apps:[{...app,jobId:6}],outreach}).length,0);
+});

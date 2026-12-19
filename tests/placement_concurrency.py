@@ -170,6 +170,8 @@ try:
     assert db.execute("select count(*) from assignments where status='Scheduled'").fetchone()==(1,)
     import intake_cases
     intake_cases.run(db,staff)
+    import office_cases
+    office_cases.run(db,staff)
     print('PASS end date, replay and independent assignment')
     print('PASS scopes, rollback, duplicate replay, last seat contention, early start, clearance, cancel, rebook, start')
 

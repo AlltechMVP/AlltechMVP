@@ -43,3 +43,12 @@ export function pipelineTotals(records){
   return {open:open.length,unknown:open.filter(r=>r.body.weekly==null).length,
     weekly:open.reduce((sum,r)=>sum+(r.body.weekly??0),0)};
 }
+
+export const channels=['Phone','Text','Email','In person'];
+export function outreachBody(form,row){
+  const {channel,direction}=form;
+  const note=form.note.trim(),next=form.next.trim(),due=form.due,owner=form.owner.trim().toLowerCase();
+  if(!note||!channels.includes(channel)||!['Inbound','Outbound'].includes(direction))throw Error('Enter a channel, direction and interaction summary.');
+  if((next||due)&&(!next||!due||!/^\S+@\S+\.\S+$/.test(owner)))throw Error('Follow-ups need a task, date and owner email.');
+  return {channel,direction,note,next,due,owner:next?owner:'',person:row.candidateId,job:row.jobId,done:false};
+}

@@ -22,7 +22,7 @@ export default function FollowQueue({companies=[]}){
     const reload=()=>refresh(v=>v+1);
     const sources={};
     if(crm){sources.tasks=fetchFollowUps();sources.deals=readOffice(supabase,'deal');}
-    if(recruiting){sources.apps=fetchApplications();}
+    if(recruiting){sources.apps=fetchApplications();sources.outreach=readOffice(supabase,'outreach');}
     setData(null);
     Promise.allSettled(Object.values(sources)).then(results=>{
       if(!live)return;
