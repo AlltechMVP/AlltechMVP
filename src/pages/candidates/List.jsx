@@ -1,3 +1,4 @@
+import FollowQueue from '@/components/FollowQueue.jsx';
 import IntakeInbox from '@/components/IntakeInbox.jsx';
 import Renewals from '@/components/Renewals.jsx';
 import ApplicationActions from '@/components/ApplicationActions.jsx';
@@ -205,6 +206,7 @@ export default function CandidatesList() {
         <h1 className="text-xl font-semibold">Candidate Pipeline</h1>
       </div>
 
+      {!usingFallback && <FollowQueue/>}
       {!usingFallback && hasCapability('pipeline.manage') && <IntakeInbox refresh={load}/>}
       {!loading && !usingFallback && hasCapability('assignments.manage') && <Renewals rows={data}/>}
       {usingFallback && (

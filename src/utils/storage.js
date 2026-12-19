@@ -539,7 +539,7 @@ export function logCompanyActivity({ clientId, contactId, type, subject, body, b
   return activity;
 }
 
-export function scheduleFollowUp({ clientId, contactId, activityId, title, dueDate, ownerEmail } = {}) {
+export function scheduleFollowUp({ clientId, contactId, activityId, title, dueDate, ownerEmail,deferSync=false } = {}) {
   const timestamp = now();
   const followUp = {
     id: uid(),
@@ -554,7 +554,7 @@ export function scheduleFollowUp({ clientId, contactId, activityId, title, dueDa
     updatedAt: timestamp,
   };
   setFollowUps([...getFollowUps(), followUp]);
-  queueFollowUpSync(followUp);
+  if(!deferSync)queueFollowUpSync(followUp);
   return followUp;
 }
 

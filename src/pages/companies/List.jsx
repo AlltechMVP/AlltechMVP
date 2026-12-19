@@ -1,3 +1,4 @@
+import FollowQueue from '@/components/FollowQueue.jsx';
 import Deals from '@/components/Deals.jsx';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -123,6 +124,7 @@ export default function CompaniesList() {
         </div>
       </div>
 
+      {!loading&&!usingFallback&&<FollowQueue companies={companies}/>}
       {!loading&&!usingFallback&&<Deals companies={companies}/>}
       {usingFallback && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">
