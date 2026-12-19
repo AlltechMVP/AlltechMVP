@@ -15,9 +15,11 @@ export default function StagingBanner() {
   }
   return <section className="bg-slate-900 text-white print:hidden">
     <div className="mx-auto max-w-7xl px-4 py-3 flex flex-wrap items-center gap-4 text-sm">
-      <strong className="text-teal-200">Alltech · Review 14</strong>
+      <strong className="text-teal-200">Alltech · Review 19</strong>
       <span className="text-slate-200">Synthetic data only · Saved in this browser · Simulated roles</span>
       {!client && <>
+        <Link className="underline" to="/companies">Companies</Link>
+        <Link className="underline" to="/sales">Sales</Link>
         <Link className="underline" to="/candidates">Pipeline</Link>
         <Link className="underline" to="/assignments">Assignments</Link>
         <Link className="underline" to="/candidates/search">Talent Search</Link>

@@ -504,7 +504,7 @@ export function createCompany({ name, industry, location, contactName, contactEm
   return { client, contact };
 }
 
-export function addCompanyContact({ clientId, name, email, phone, title, isPrimary } = {}) {
+export function addCompanyContact({ clientId, name, email, phone, title, isPrimary, deferSync=false } = {}) {
   const timestamp = now();
   const contact = {
     id: uid(),
@@ -518,7 +518,7 @@ export function addCompanyContact({ clientId, name, email, phone, title, isPrima
     updatedAt: timestamp,
   };
   setContacts([...getContacts(), contact]);
-  queueContactSync(contact);
+  if(!deferSync)queueContactSync(contact);
   return contact;
 }
 
@@ -539,7 +539,7 @@ export function logCompanyActivity({ clientId, contactId, type, subject, body, b
   return activity;
 }
 
-export function scheduleFollowUp({ clientId, contactId, activityId, title, dueDate, ownerEmail } = {}) {
+export function scheduleFollowUp({ clientId, contactId, activityId, title, dueDate, ownerEmail,deferSync=false } = {}) {
   const timestamp = now();
   const followUp = {
     id: uid(),
@@ -554,7 +554,7 @@ export function scheduleFollowUp({ clientId, contactId, activityId, title, dueDa
     updatedAt: timestamp,
   };
   setFollowUps([...getFollowUps(), followUp]);
-  queueFollowUpSync(followUp);
+  if(!deferSync)queueFollowUpSync(followUp);
   return followUp;
 }
 

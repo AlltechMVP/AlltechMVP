@@ -1,6 +1,6 @@
 # Alltech review environment
 
-Based on Phase 2 through 14. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
+Based on Phase 2 through 19. The staging-review branch is a disposable review build. Never merge or promote it to demo or main. Carry forward product code from the underlying work branches only.
 
 ## How to review
 
@@ -33,3 +33,11 @@ From Orders, apply twice to QA Analyst using a synthetic contact and two differe
 Open the renewal queue. Expand an order review, enter a valid-through date for each requirement and save. A blank date or expired item blocks new starts. Renewing just one item leaves other gaps visible. Saved requirement names are retained. The prototype accepts metadata, never files.
 
 Both intake and requirements use browser-local synthetic records here. The public applicant portal, isolated accounts, database schema, role grants and durable receipt retention require shared-environment QA before rollout.
+
+## Review 19
+
+- In Companies, open an account, add a synthetic contact and save that contact on its account plan. Create two opportunities and check that the sales pipeline keeps each deal separate. Weekly billings are estimates.
+- In Candidates, record an interaction on an application with a callback. Check the next actions in Companies, finish the callback and confirm the history remains after reload. No message is sent.
+- In Orders, compare active fill with reserved seats and open capacity. Filter recorded activity by date. The actor recorded the event and may differ from the sourcing recruiter.
+
+Records are browser-local. Permissions and shared writes need verification in a separate QA environment. The office SQL fixture is for disposable tests only.

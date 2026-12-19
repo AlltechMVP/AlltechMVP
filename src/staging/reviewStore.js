@@ -112,6 +112,34 @@ function readiness(db,a){
   return {application:a.id,revision:0,packet:false,site:false,...a.reviews?.at(-1),missing};
 }
 async function rpc(name,args={}){
+  if(['office_list','office_save'].includes(name)&&account==='admin'){
+    const run=()=>{
+      const db=read();
+      db.office??=[];
+      const {category:kind,entity:scope,record_id:id,seen,payload:body}=args;
+      if(!['account','deal','outreach'].includes(kind))return fail('Unknown category');
+      const sameTenant=r=>r.tenant_id===tenant;
+      const owns=r=>sameTenant(r)&&r.kind===kind&&(scope==null||same(r.scope,scope));
+      if(name==='office_list')return result(db.office.filter(owns));
+      const client=db.clients.find(c=>sameTenant(c)&&same(c.id,scope));
+      if(!id||!body)return fail('Unavailable');
+      if(kind==='outreach'){
+        if(!db.applications.some(a=>sameTenant(a)&&same(a.id,scope)&&a.candidate_id===body.person&&a.job_id===body.job))return fail('Wrong application');
+      }else if(!client)return fail('Unavailable');
+      if(body.contact&&!db.contacts.some(c=>sameTenant(c)&&same(c.id,body.contact)&&same(c.client_id,scope)))return fail('Contact mismatch');
+      const prior=db.office.find(r=>sameTenant(r)&&r.id===id);
+      if(prior&&!owns(prior))return fail('Unavailable');
+      if(prior?.version===seen+1&&JSON.stringify(prior.body)===JSON.stringify(body))return result(prior);
+      if(prior&&kind==='outreach'&&JSON.stringify({...prior.body,done:body.done})!==JSON.stringify(body))return fail('Log immutable');
+      if((prior?.version||0)!==seen)return fail('Stale');
+      const event={body,version:seen+1,at:now(),by:user.email};
+      const saved={tenant_id:tenant,kind,id,scope,...event,history:[...(prior?.history||[]),event]};
+      db.office=[saved,...db.office.filter(r=>r!==prior)];
+      persist(db);
+      return result(saved);
+    };
+    return navigator.locks?navigator.locks.request('review-placement',run):run();
+  }
   if(name==='my_intake_receipts'&&account==='admin'){
     const rows=(read().attempts||[]).filter(t=>t.actor===user.id&&t.tenant_id===tenant);
     return result(rows.map(t=>({id:t.id,job:t.job,at:t.at,reviewed:t.events.at(-1)?.operation==='Publish'})).reverse());

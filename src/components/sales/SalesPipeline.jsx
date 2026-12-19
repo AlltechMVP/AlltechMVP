@@ -1,3 +1,4 @@
+import Deals from '@/components/Deals.jsx';
 import React, { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { getClients, getJobs } from "@/utils/storage";
@@ -10,11 +11,6 @@ import {
 } from "@/lib/pipeline";
 import { AccessDenied } from "@/components/ui";
 
-// Sales Pipeline, built from live CRM records — no invented numbers.
-// The CRM holds no deal stages or deal values, so there is no Discovery /
-// Demo Scheduled / Proposal Sent funnel to show. The honest funnel is the
-// one the data supports: Prospects -> Active Clients -> Open Orders,
-// with the actual company and order names under each stage.
 const SalesPipeline = () => {
   const [clients, setClients] = useState([]);
   const [jobs, setJobs] = useState([]);
@@ -75,6 +71,7 @@ const SalesPipeline = () => {
   return (
     <div className="p-6">
       <h1 className="text-xl font-semibold mb-2">Sales Pipeline</h1>
+      {!loading&&!usingFallback&&<Deals companies={clients}/>}
       <p className="text-gray-500 text-sm mb-4">
         Live CRM funnel — prospects, active clients, and their open orders.
         The CRM holds no deal stages or values, so this shows the real

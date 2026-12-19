@@ -1,14 +1,19 @@
+import {setTaskStatus} from '@/lib/followQueue';
+import {supabase} from '@/lib/supabase';
+import Deals from '@/components/Deals.jsx';
+import {AccountPlan} from '@/components/Office.jsx';
+import {duplicateContact} from '@/lib/office';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   getClients, getClientById, getContactsForClient, getActivitiesForClient,
   getFollowUpsForClient, getJobsForClient, addCompanyContact, logCompanyActivity,
-  scheduleFollowUp, setFollowUpDone, convertCompanyToClient,
+  scheduleFollowUp, getFollowUps, setFollowUps as storeTasks, convertCompanyToClient,
 } from '@/utils/storage';
 import {
   fetchClients, fetchContacts, fetchActivities, fetchFollowUps, fetchJobs,
   reconcileClients, reconcileContacts, reconcileActivities, reconcileFollowUps,
-  reconcileJobs, syncActivityToSupabase, syncFollowUpToSupabase, isRlsDenied,
+  reconcileJobs, syncContactToSupabase, syncActivityToSupabase, syncFollowUpToSupabase, isRlsDenied,
 } from '@/lib/pipeline';
 import { useAuth } from '@/context/AuthContext.jsx';
 import { useCapabilities } from '@/lib/capabilities';
@@ -113,18 +118,36 @@ export default function CompanyDetail() {
     return hit ? hit.name : '';
   };
 
-  const handleAddContact = (e) => {
+  const [adding,setAdding]=useState(false);
+  const handleAddContact = async (e) => {
     e.preventDefault();
     if (!contactForm.name.trim()) {
       addToast({ message: 'Contact name is required.', kind: 'error' });
       return;
     }
+    if(adding)return;
+    if(duplicateContact(contacts,contactForm)){
+      addToast({message:'This contact already exists on the account. Review the existing record.',kind:'error'});return;
+    }
+    setAdding(true);
     const created = addCompanyContact({
       clientId: company.id,
       ...contactForm,
-      isPrimary: contacts.length === 0,
+      isPrimary: contacts.length === 0 && !company.contactPerson,
+      deferSync:true,
     });
-    setContacts((prev) => [...prev, created]);
+    let confirmed=false;
+    try{
+      await syncContactToSupabase(created);
+      const fresh=await fetchContacts(company.supabaseClientId);
+      confirmed=fresh.some(r=>r.id===created.id);
+      if(confirmed)setContacts(fresh);
+    }catch{ /* retain local copy for reconciliation */ }
+    finally{setAdding(false);}
+    if(!confirmed){
+      setContacts(prev=>[...prev,created]);
+      addToast({message:'Contact saved locally only. Reload to verify before using it.',kind:'error'});return;
+    }
     setContactForm({ name: '', email: '', phone: '', title: '' });
     addToast({ message: `Contact ${created.name} added.`, kind: 'success' });
   };
@@ -159,39 +182,35 @@ export default function CompanyDetail() {
     addToast({ message: 'Activity logged.', kind: 'success' });
   };
 
-  const handleScheduleFollowUp = async (e) => {
+  const [taskBusy,setTaskBusy]=useState(false);
+  const handleScheduleFollowUp=async e=>{
     e.preventDefault();
-    if (!followUpForm.title.trim()) {
-      addToast({ message: 'A title is required to schedule a follow-up.', kind: 'error' });
-      return;
+    if(taskBusy)return;
+    const ownerEmail=followUpForm.ownerEmail.trim()||userEmail;
+    if(!followUpForm.title.trim()||!followUpForm.dueDate||!ownerEmail){
+      addToast({message:'Enter title, date and owner.',kind:'error'});return;
     }
-    const created = scheduleFollowUp({
-      clientId: company.id,
-      title: followUpForm.title,
-      dueDate: followUpForm.dueDate,
-      ownerEmail: followUpForm.ownerEmail || userEmail,
-    });
-    // The follow-up is in the local list already; only clear the form and
-    // call it scheduled once Supabase confirms the shared save.
-    const syncResult = await syncFollowUpToSupabase(created);
-    if (syncResult === 'failed') {
-      addToast({ message: 'Follow-up saved locally, but it could not be saved to the shared store. Your entry is still here — try again.', kind: 'error' });
-      return;
-    }
-    if (syncResult === 'skipped') {
-      addToast({ message: 'Follow-up saved locally. It will sync to the shared store once this company record syncs — your entry is still here.', kind: 'error' });
-      return;
-    }
-    setFollowUps((prev) => [...prev, created]);
-    setFollowUpForm({ title: '', dueDate: defaultDueDate(), ownerEmail: userEmail });
-    addToast({ message: 'Follow-up scheduled.', kind: 'success' });
+    setTaskBusy(true);
+    try{
+      const created=scheduleFollowUp({...followUpForm,ownerEmail,clientId:company.id,deferSync:true});
+      await syncFollowUpToSupabase(created);
+      const fresh=await fetchFollowUps(company.supabaseClientId);
+      if(!fresh.some(t=>t.id===created.id))throw Error();
+      setFollowUps(fresh);
+      setFollowUpForm({title:'',dueDate:defaultDueDate(),ownerEmail:userEmail});
+      addToast({message:'Follow-up scheduled.',kind:'success'});
+    }catch{addToast({message:'Local task saved. Refresh to check shared status before retrying.',kind:'error'});}
+    finally{setTaskBusy(false);}
   };
-
-  const handleToggleFollowUp = (f) => {
-    const updated = setFollowUpDone(f.id, !f.done);
-    if (updated) {
-      setFollowUps((prev) => prev.map((x) => (x.id === f.id ? updated : x)));
-    }
+  const handleToggleFollowUp=async f=>{
+    if(taskBusy)return;
+    setTaskBusy(true);
+    try{
+      const updated=await setTaskStatus(supabase,f);
+      storeTasks(getFollowUps().map(t=>t.id===f.id?{...t,done:updated.done,updatedAt:updated.updatedAt}:t));
+      setFollowUps(prev=>prev.map(t=>t.id===f.id?updated:t));
+    }catch(e){addToast({message:e.message,kind:'error'});}
+    finally{setTaskBusy(false);}
   };
 
   const handleConvert = () => {
@@ -248,6 +267,10 @@ export default function CompanyDetail() {
         </p>
       )}
 
+      {!usingFallback&&company.supabaseClientId&&hasCapability('crm.manage')&&
+        <AccountPlan key={company.id} company={company} contacts={contacts} email={userEmail}/>}
+      {!usingFallback&&company.supabaseClientId&&hasCapability('crm.manage')&&
+        <Deals key={'deal'+company.id} company={company} contacts={contacts} email={userEmail}/>}
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Contacts */}
         <section className="bg-white border rounded-xl p-4">
@@ -286,7 +309,7 @@ export default function CompanyDetail() {
               <label className={labelCls}>Title</label>
               <input value={contactForm.title} onChange={(e) => setContactForm({ ...contactForm, title: e.target.value })} className={inputCls} placeholder="e.g. Hiring Manager" />
             </div>
-            <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700">Add contact</button>
+            <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700" disabled={adding||usingFallback}>{adding?"Saving…":"Add contact"}</button>
           </form>
         </section>
 
@@ -306,7 +329,7 @@ export default function CompanyDetail() {
                     </span>
                   </div>
                   <button
-                    onClick={() => handleToggleFollowUp(f)}
+                    disabled={taskBusy||usingFallback} onClick={() => handleToggleFollowUp(f)}
                     className="text-blue-600 hover:underline text-xs font-medium whitespace-nowrap"
                   >
                     {f.done ? 'Reopen' : 'Mark done'}
@@ -331,7 +354,7 @@ export default function CompanyDetail() {
                 <input type="email" value={followUpForm.ownerEmail} onChange={(e) => setFollowUpForm({ ...followUpForm, ownerEmail: e.target.value })} className={inputCls} placeholder="owner@email.com" />
               </div>
             </div>
-            <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700">Schedule follow-up</button>
+            <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700" disabled={taskBusy||usingFallback}>Schedule follow-up</button>
           </form>
         </section>
       </div>
