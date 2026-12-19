@@ -84,20 +84,26 @@ def run(db,staff):
 
     # Two independent cluster logins. This fixture maps session_user, never a client parameter.
     names=['qa_'+uuid4().hex for _ in range(2)]
+    import os, secrets
+    passwords={name:secrets.token_urlsafe(30) for name in names}
     sessions=[]
     try:
         for name,who in zip(names,['one','two']):
-            db.execute('create role '+name+' login in role authenticated')
+            db.execute(psycopg.sql.SQL('create role {} login password {} in role authenticated').format(
+                psycopg.sql.Identifier(name),psycopg.sql.Literal(passwords[name])))
             db.execute("insert into profiles values(md5(%s)::uuid,'A','recruiter')",(name,))
             db.execute("""insert into office_private.access select tenant_id,client_id,md5(%s)::uuid,category,can_edit
                 from office_private.access where staff=md5(%s)::uuid""",(name,who))
         db.execute("create or replace function auth.uid() returns uuid language sql stable as $$select md5(session_user::text)::uuid$$")
         def login(name):
-            c=psycopg.connect(host='127.0.0.1',dbname=db.info.dbname,user=name,autocommit=True)
+            c=psycopg.connect(host='127.0.0.1',dbname=db.info.dbname,user=name,password=passwords[name],autocommit=True)
             sessions.append(c)
             c.execute("set statement_timeout='5s'")
             return c
         left,right=map(login,names)
+        if os.getenv('OFFICE_PASSWORD_QA')=='yes':
+            assert all(c.pgconn.used_password for c in (left,right))
+            print('PASS two separate authenticated PostgreSQL logins')
         def race(connections,kind,key,seen,bodies):
             gate=Barrier(2,timeout=5)
             def attempt(c,body):
@@ -131,6 +137,8 @@ def run(db,staff):
         assert rows(login(names[0]),scope=1)[0]['history'][:3]==resolved['history']
         assert len(rows(right,'deal'))==4
         print('PASS distinct DB logins, one concurrent winner, reload, resolved edit, simultaneous retry, reconnect')
+        from branch_cases import run_branches
+        run_branches(db,other,right,login(names[0]),login(names[1]))
     finally:
         for c in sessions:c.close()
         for name in names:db.execute('drop role if exists '+name)
