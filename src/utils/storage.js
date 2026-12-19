@@ -504,7 +504,7 @@ export function createCompany({ name, industry, location, contactName, contactEm
   return { client, contact };
 }
 
-export function addCompanyContact({ clientId, name, email, phone, title, isPrimary } = {}) {
+export function addCompanyContact({ clientId, name, email, phone, title, isPrimary, deferSync=false } = {}) {
   const timestamp = now();
   const contact = {
     id: uid(),
@@ -518,7 +518,7 @@ export function addCompanyContact({ clientId, name, email, phone, title, isPrima
     updatedAt: timestamp,
   };
   setContacts([...getContacts(), contact]);
-  queueContactSync(contact);
+  if(!deferSync)queueContactSync(contact);
   return contact;
 }
 
