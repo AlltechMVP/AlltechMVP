@@ -1,3 +1,4 @@
+import Fulfillment from '@/components/Fulfillment.jsx';
 import ApplyForm from '@/components/ApplyForm.jsx';
 import React, { useState, useEffect, useMemo } from 'react';
 import { coverage } from '@/lib/placement';
@@ -173,6 +174,7 @@ export default function JobsList() {
         )}
       </div>
 
+      {!usingFallback&&hasCapability('assignments.manage')&&hasCapability('pipeline.manage')&&<Fulfillment/>}
       {usingFallback && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2 mb-4">
           Showing local demo data — the shared pipeline is unreachable right now. Submissions require a confirmed connection.

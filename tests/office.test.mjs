@@ -49,3 +49,21 @@ test('multiple interactions retain independent open tasks on the right applicati
  assert.equal(followQueue({apps:[app],outreach}).length,1);
  assert.equal(followQueue({apps:[{...app,jobId:6}],outreach}).length,0);
 });
+import {orderStats,activityStats} from '../src/lib/fulfillment.js';
+test('extra staff cannot hide a shortfall and unknown capacity is excluded',()=>{
+ const jobs=[1,2,null,3].map((openings,id)=>({id,openings,status:id===3?'Closed':'Open'}));
+ const a=[0,0,2,3].map(jobId=>({jobId,status:'Active'}));
+ a.push({jobId:1,status:'Scheduled'});
+ const r=orderStats(jobs,a);
+ assert.deepEqual([r.seats,r.filled,r.reserved,r.excess,r.available,r.unknown],[3,1,1,1,1,1]);
+ assert.equal(orderStats([],[]).rate,null);
+});
+test('reschedule, cancellation and duplicate events never inflate hiring or starts',()=>{
+ const at='2026-12-15T16:00Z',by='operator';
+ const history=[['Interview','Interview'],['Scheduled','Hired'],['Interview','Hired'],['Scheduled','Active Assignment'],['Scheduled','Active Assignment'],['Scheduled','No-show']]
+  .map(([from,to],i)=>({from,to,at,by,assignmentId:i===4?3:i}));
+ const apps=[{id:5,history}];
+ const logs=[{scope:5,id:'x',history:[{by,at},{by:'closer',at}]}];
+ assert.deepEqual(activityStats(apps,logs),[{by,touches:1,submitted:0,interviews:0,hires:1,starts:1,absences:1}]);
+ assert.deepEqual(activityStats(apps,logs,'2026-12-18'),[]);
+});
